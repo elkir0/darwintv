@@ -1,8 +1,8 @@
 site_name: DarwinTV
 site_description: Apple TV's tvOS userland on a Raspberry Pi 5, via a from-source XNU port.
-site_url: https://vincas94.github.io/darwintv/
-repo_url: https://github.com/Vincas94/darwintv
-repo_name: Vincas94/darwintv
+site_url: https://elkir0.github.io/darwintv/
+repo_url: https://github.com/elkir0/darwintv
+repo_name: elkir0/darwintv
 copyright: Copyright &copy; 2026 DarwinTV contributors
 
 theme:
@@ -44,6 +44,10 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Status: status.md
+  - Walls, fallen and standing: walls.md
+  - Proofs: proofs.md
+  - Help wanted: help-wanted.md
+  - FAQ: faq.md
   - Start here:
       - Canonical facts: facts.md
       - Open questions: open-questions.md
@@ -79,6 +83,7 @@ nav:
       - The root for tvOS, two roads (2026-12-06): research/2026-12-06-tvos-root-two-roads.md
       - The GPU of the Pi 5 through Mesa (2026-12-06): research/2026-12-06-gpu-through-mesa.md
       - macOS on a Snapdragon tablet, the OnePlus Pad 2 Pro (2026-12-07): research/2026-12-07-oneplus-pad-2pro-macos.md
+      - The black frame of Setup (2026-12-08): research/2026-12-08-setup-black-frame.md
   - Decisions:
       - Index: decisions/README.md
       - "0001 — Fresh repository": decisions/0001-fresh-repo.md
@@ -93,4 +98,6 @@ nav:
       - "0010 — Port from the ecosystem": decisions/0010-port-from-the-ecosystem.md
       - "0011 — The root for tvOS: two roads": decisions/0011-the-root-for-tvos-two-roads.md
       - "0012 — Resuming behind two exit gates": decisions/0012-resume-behind-two-gates.md
+      - "0013 — G2b: Metal through Gallium": decisions/0013-g2b-metal-through-gallium.md
   - Contributing: contributing.md
+  - Legal: legal.md

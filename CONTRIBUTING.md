@@ -1,23 +1,34 @@
 # Contributing to DarwinTV
 
 Thanks for helping. This is a research project; correctness, reproducibility and a clear
-paper trail matter more than speed.
+paper trail matter more than speed. The project lives at
+[elkir0/darwintv](https://github.com/elkir0/darwintv), the active fork of
+[Vincas94/darwintv](https://github.com/Vincas94/darwintv), where it was started.
 
-## Scope
+## Where to start
 
-Good first contributions:
+1. Read [`README.md`](README.md), then [`docs/walls.md`](docs/walls.md): what works on the board, what
+   does not, and why.
+2. Pick a track in [`docs/help-wanted.md`](docs/help-wanted.md) (PCIe and RP1, Ethernet, USB, Wi-Fi,
+   Bluetooth, input, SMP, the SD card, the GPU, tooling) and open an issue with the
+   "Take a porting track" form, or a discussion, **before** you start. One person per driver at a time.
+3. Read [`AGENTS.md`](AGENTS.md) ("Hard rules") and [`docs/legal.md`](docs/legal.md).
 
-- hardware facts and corrections (with a source: DTS line, datasheet page, or serial log),
-- host-side tools (`tools/adt`, `tools/ipsw`, `tools/rootfs`),
-- documentation and ADRs,
-- loader and driver code that can be tested under QEMU,
-- reproductions and failure reports from real Pi 5 hardware.
+Also welcome:
 
-Out of scope:
+- hardware facts and corrections, with a source (DTS line, datasheet page, or serial log),
+- reproductions of a milestone on your own Pi 5 ([`docs/proofs.md`](docs/proofs.md)), successful or not,
+- host-side tools (`tools/`) and documentation.
 
-- distributing Apple IPSWs, kernelcaches, device trees, userland, keys or activation material,
-- bypassing activation/DRM or Apple's security model,
-- "make it look like an iPhone to Apple's servers".
+## Out of scope
+
+These pull requests are closed, whatever else they do:
+
+- Apple files of any kind: IPSWs, kernelcaches, kexts, the dyld cache, frameworks, binaries,
+  firmware, device trees, shaders, assets, keys, tickets or activation material,
+- built images that contain them (`payload.bin`, root or card images),
+- code that circumvents FairPlay, activation or any DRM, or that talks to Apple's servers,
+- code copied from GPL projects (the Linux drivers may be read to learn the hardware, not copied).
 
 ## Development setup
 

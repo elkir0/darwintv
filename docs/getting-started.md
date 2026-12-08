@@ -10,7 +10,7 @@
 ## 1. Bootstrap the host
 
 ```sh
-git clone https://github.com/Vincas94/darwintv.git
+git clone https://github.com/elkir0/darwintv.git
 cd darwintv
 ./scripts/bootstrap.sh
 source .venv/bin/activate

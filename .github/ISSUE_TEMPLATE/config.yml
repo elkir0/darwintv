@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Documentation
-    url: https://github.com/Vincas94/darwintv/tree/main/docs
+    url: https://github.com/elkir0/darwintv/tree/main/docs
     about: Read the hardware, boot-flow and tvOS notes first.
   - name: Security report
-    url: https://github.com/Vincas94/darwintv/security/advisories/new
+    url: https://github.com/elkir0/darwintv/security/advisories/new
     about: Please report security issues privately, not in a public issue.

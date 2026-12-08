@@ -1,7 +1,6 @@
-# Replace @Vincas94 with your GitHub handle before enabling branch protection.
-* @Vincas94
+* @elkir0
 
-/bootloader/ @Vincas94
-/docs/ @Vincas94
-/patches/ @Vincas94
-/tools/ @Vincas94
+/bootloader/ @elkir0
+/docs/ @elkir0
+/patches/ @elkir0
+/tools/ @elkir0

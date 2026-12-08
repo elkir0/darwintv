@@ -1,0 +1,56 @@
+name: Take a porting track
+description: Say which part of the board or the system you want to work on, before you start.
+title: "track: "
+labels: ["track", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping. Read [docs/help-wanted.md](https://github.com/elkir0/darwintv/blob/main/docs/help-wanted.md)
+        and [docs/legal.md](https://github.com/elkir0/darwintv/blob/main/docs/legal.md) first.
+        One issue per track, so two people do not write the same driver.
+  - type: dropdown
+    id: track
+    attributes:
+      label: Track
+      options:
+        - PCIe root complex and RP1
+        - Ethernet (RP1)
+        - USB host (RP1)
+        - Wi-Fi
+        - Bluetooth
+        - Input for tvOS
+        - SMP and IOKit interrupts
+        - SD card (DMA, high speed, writes)
+        - GPU and display
+        - Unexplored hardware (audio, thermal, RTC)
+        - Tooling and CI
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: What you want to do
+      description: The first step, how you will test it (QEMU or board), and what you need from the project.
+    validations:
+      required: true
+  - type: textarea
+    id: background
+    attributes:
+      label: Relevant experience
+      description: Drivers, kernels, Raspberry Pi bare metal, XNU/IOKit, Mesa... Links welcome, not required.
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware you have
+      description: "Pi 5 model and RAM, USB-UART adapter, HDMI capture, logic analyser..."
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Ground rules
+      options:
+        - label: I will not submit Apple files, built images, or code that circumvents FairPlay, activation or any DRM.
+          required: true
+        - label: I will sign off my commits (DCO) and disclose AI tools if I use them.
+          required: true

@@ -26,8 +26,8 @@ body:
         - M2 — XNU console
         - M3 — Interrupts
         - M4 — Root
-        - M5 — PineBoard
-        - M6 — Long tail
+        - M5 — The interface
+        - M6 — The rest of the board
         - docs / tooling
     validations:
       required: true

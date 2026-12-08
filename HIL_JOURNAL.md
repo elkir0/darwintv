@@ -2647,6 +2647,22 @@ decides. Past the boot screen the wall is the one of 08:54: `Setup` waits on `lo
 EEPROM untouched). The card in the Pi 5 with the library of 16:46 and the bundle of 16:25 (its
 probes off unless the boot-args ask).
 
+### 2026-12-08, 17:15 to 17:35 — the work published a second time, to #14
+
+The author: "je propose qu'on poste tout les PR aussi sur le projet darwin d'origine avec un point
+d'état actuel", then "Publie" on the written draft (`notes-t3/s4/claude/pr14-publication-draft.md`,
+outside the repository). ADR 0012, fourth amendment. The ten commits since `81f8aeb`, the head of
+the first publication, were applied in a worktree apart onto `github/pi5-tvos-gpu`, without
+`4e4ae53`: every one applied, and the tree is the local one but for `AGENTS.md` and the line of
+Q40 in `docs/open-questions.md`; no binary, all ten signed off. Pushed at 17:26 to the fork's
+`pi5-tvos-gpu` (`81f8aeb..66e44bc`, a fast-forward), so the draft pull request
+https://github.com/Vincas94/darwintv/pull/14 shows them; its description now has 68 commits and
+patches up to 0073, G2b's two rows among the results (the board's with the scaler named as not in
+the branch), G1c alone in "Not reached", 432 checks, HakiOS among the ported code and eight patches
+of Mesa; and a comment at 17:28 gives the state (the boot screen drawn by the GPU through Mesa,
+the first setup stopped at FairPlay, the wall not crossed). #13 unchanged, nothing sent to Mesa.
+The local branch `publish-pi5-tvos-gpu` is what was published.
+
 ## Dead ends (do not retry)
 
 | Idea | Why not |

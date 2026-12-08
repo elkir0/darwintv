@@ -102,6 +102,22 @@ repository, and no activation or DRM is bypassed (the wall of FairPlay is writte
 crossed). Every later publication, to this pull request or to another repository, asks the
 author again. Nothing goes to Mesa: the patches of `tools/gpu/mesa-patches` stay ours.
 
+## Fourth amendment (2026-12-08, evening)
+
+G2b was passed on the same day, in the first session of gate 2: under QEMU at 10:45 and on the
+Pi 5 at 16:58, `backboardd` composes the boot screen of tvOS through our Metal device, and on the
+board through Mesa's `v3d` on the GPU (ADR 0013, steps 1 to 4; `HIL_JOURNAL.md`, the entries of
+06:40 and 14:20). The wall of FairPlay stands as the third amendment left it.
+
+The author asked again for the work to be published ("je propose qu'on poste tout les PR aussi
+sur le projet darwin d'origine avec un point d'état actuel"), and approved the written draft
+("Publie"): point 7 gives way a second time, to the same pull request. The ten commits since
+`81f8aeb` went to the fork's branch `pi5-tvos-gpu` (up to `66e44bc`), applied without `4e4ae53` as
+the first time; the description of #14 on `Vincas94/darwintv` names G2b among the results and
+the scaler of the `Setup` study as not in the branch; a comment on #14 gives the state: the boot
+screen drawn by the GPU through Mesa, the first setup stopped at FairPlay. #13 stays as it is,
+#14 stays a draft, nothing goes to Mesa. Every later publication asks the author again.
+
 ## Alternatives considered
 
 - **Stay closed:** rejected by the author after the study.

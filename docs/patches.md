@@ -742,7 +742,7 @@ that dyld refuses to open with any subcache missing or cut. So G1b is not passed
 measured, and the three routes left, are in `docs/facts.md` ("The root of tvOS on the board")
 and in `docs/open-questions.md` (Q59, Q64).
 
-## Applied series: the GPU through Mesa (0069 to 0073)
+## Applied series: the GPU through Mesa, and the scaler of the display (0069 to 0074)
 
 Ours, for gate G2a ([ADR 0012](decisions/0012-resume-behind-two-gates.md)): a program of ours
 clears the screen of the Pi 5 through Mesa, with a driver of the GPU in our kernel. The facts it
@@ -757,6 +757,7 @@ the firmware leaves it"); the registers are named from Mesa's headers and Raspbe
 | 0071 | `IOAcceleratorES`, so that the Metal of tvOS can find a device of ours | `iokit/Kernel/arm/DtvAccelerator.cpp`: registered on `IOResources` with no property; with `dtvmetal=1`, user space may set `MetalPluginName` = `DtvMetal` and `MetalPluginClassName` = `DtvMetalDevice`, which the Metal of tvOS 16.6 reads to open `/System/Library/Extensions/DtvMetal.bundle` (`tools/gpu/metal/`), or remove them; anything else is refused. Under QEMU, `MTLCreateSystemDefaultDevice()` returns our device (ADR 0013, step 1; `logs/qemu_20261208-g2b-c-profile30004.log`) | HakiOS, `MiniIOMobileFramebuffer.cpp` (`IOAcceleratorES`), APSL-2.0 |
 | 0072 | `dtvmetal=2` publishes the names of our Metal device at start | `DtvAccelerator.cpp` (0071): with `dtvmetal=2`, `MetalPluginName` and `MetalPluginClassName` are set when the service starts, before `launchd`, so that `backboardd` takes our device at its first launch; user space may still change them as with 1. Meant with the device's `dtvmetal_procs=`. Under QEMU and on the Pi 5, `backboardd` composes the boot screen through it (ADR 0013, steps 3 and 4; `HIL_JOURNAL.md`, the entries of 06:40 and 14:20) | Ours |
 | 0073 | with `dtvcrash=1`, a `SIGKILL` says whom it killed and why | `bsd/kern/kern_exit.c`: in `proc_prepareexit`, one line `dtv kill:` with the process, its pid and its exit reason (namespace, code, description), beside the `dtv crash:` lines of 0056. On the Pi 5 it names the scene-create watchdog that kills `Setup` (`0x8badf00d`) | Ours |
+| 0074 | `AppleM2ScalerCSCDriver`, a scaler of ours that copies by the CPU | `iokit/Kernel/arm/DtvScaler.cpp` and `dtv_scaler_copy.c`: the service CoreAnimation of tvOS 16.6 moves each rendered frame through (`IOMFBDisplay::finish_update` → `copy_iosurface` → `IOSurfaceAcceleratorTransformSurface`, matched by name), registered on `IOResources` with the capability dictionary `IOSurfaceAccelerator.framework` reads; the transform of selector 1 (requests of `0x170` bytes) is a copy by the CPU with nearest-neighbour scaling, completed through the client's notification port; `dtvscaler=0` leaves it out. Without it every swap was cancelled and the frame stayed black. Under QEMU and on the Pi 5, the boot screen of tvOS reaches the display through it (`HIL_JOURNAL.md`, the entries of 06:50 and 08:20); the copy is tested on the host (`tests/test_dtv_scaler.py`) | Ours, from the ABI read in `IOSurfaceAccelerator` and QuartzCore of tvOS 16.6 (written by AGY Neon from a brief of Claude) |
 
 On the board (2026-12-08, 06:07; `HIL_JOURNAL.md`, the entry of 01:30), from the root of the
 card: `dtv gpu: ready` at boot +44.74 s, then `launchd` starts `dtv-v3d-clear`

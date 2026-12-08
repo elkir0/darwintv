@@ -1,0 +1,797 @@
+From 313b38a0725702b703d9a786d2f92bdda76f3792 Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Tue, 8 Dec 2026 18:16:56 -0400
+Subject: [PATCH] iokit: AppleM2ScalerCSCDriver, a scaler of ours that copies
+ by the CPU
+
+CoreAnimation of tvOS 16.6 renders each frame into an IOSurface and
+moves it into the page the display shows through the memory-to-memory
+scaler: IOMFBDisplay::finish_update -> copy_surface -> copy_iosurface ->
+IOSurfaceAcceleratorTransformSurface, on the service matched by
+IOServiceMatching("AppleM2ScalerCSCDriver"). Without that service the
+move fails, nothing copies the frame on that path, and the swap is
+cancelled: the black frame of every boot until 2026-12-08.
+
+DtvScaler registers AppleM2ScalerCSCDriver on IOResources with the
+capability dictionary IOSurfaceAccelerator.framework reads. Its user
+client answers the transform (selector 1, requests of 0x170 bytes) with
+a copy by the CPU and nearest-neighbour scaling (dtv_scaler_copy.c),
+completed through the client's notification port; capture is
+unsupported, the aborts, the custom filter and the performance
+statistics are accepted and ignored, the id is answered. dtvscaler=0
+leaves the service out. The ABI was read in IOSurfaceAccelerator and
+QuartzCore of tvOS 16.6. Written by AGY Neon from a brief of Claude,
+reviewed.
+
+Booted under QEMU (logs/qemu_20261208-sf-c-scaler.log in DarwinTV:
+"swaps begun 15000, ended 14999, cancelled 0", the boot screen of tvOS
+in the framebuffer) and on the Pi 5 (logs/uart_20261208-082629.log: the
+boot screen of tvOS on HDMI; -165646.log: the same drawn through v3d).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ iokit/Kernel/arm/DtvScaler.cpp     | 420 +++++++++++++++++++++++++++++
+ iokit/Kernel/arm/dtv_scaler_copy.c | 231 ++++++++++++++++
+ iokit/Kernel/arm/dtv_scaler_copy.h |  56 ++++
+ iokit/KernelConfigTables.cpp       |   5 +
+ iokit/conf/files.arm64             |   2 +
+ 5 files changed, 714 insertions(+)
+ create mode 100644 iokit/Kernel/arm/DtvScaler.cpp
+ create mode 100644 iokit/Kernel/arm/dtv_scaler_copy.c
+ create mode 100644 iokit/Kernel/arm/dtv_scaler_copy.h
+
+diff --git a/iokit/Kernel/arm/DtvScaler.cpp b/iokit/Kernel/arm/DtvScaler.cpp
+new file mode 100644
+index 0000000..5030169
+--- /dev/null
++++ b/iokit/Kernel/arm/DtvScaler.cpp
+@@ -0,0 +1,420 @@
++/*
++ * Built-in AppleM2ScalerCSCDriver for the BCM2712 kernel: a CPU stand-in for
++ * Apple's memory-to-memory scaler in DarwinTV.
++ *
++ * tvOS's CoreAnimation renders each frame into an IOSurface and asks
++ * IOSurfaceAccelerator.framework to transform (copy or scale) it into the
++ * surface shown on the display. The framework looks up
++ * IOServiceMatching("AppleM2ScalerCSCDriver"), reads the registry dictionary
++ * IOSurfaceAcceleratorCapabilitiesDict, opens the service with type 0,
++ * registers a notification port (type 0), and submits 0x170-byte transform
++ * requests on selector 1. Without this service every frame is dropped and
++ * the screen stays black.
++ *
++ * The ABI below (service name, capability dictionary keys, selectors,
++ * 0x170-byte transform request layout, and async completion format) was read
++ * in IOSurfaceAccelerator.framework and QuartzCore of tvOS 16.6:
++ *   sel 0  capture (struct in 0x40)              -> kIOReturnUnsupported
++ *   sel 1  transform (struct in 0x170)           -> CPU copy / nearest-neighbour
++ *   sel 2  abort transfers                       -> kIOReturnSuccess
++ *   sel 3  abort captures                        -> kIOReturnSuccess
++ *   sel 4  set custom filter (struct in 0x20)    -> accept & ignore
++ *   sel 5  get id                                -> scalar out [1]
++ *   sel 7  configure performance stats           -> accept & ignore
++ *   sel 8, 9, others                             -> kIOReturnUnsupported
++ *
++ * The boot argument dtvscaler=0 disables the service at start. The class and
++ * user client are DtvScaler and DtvScalerUserClient; the service is
++ * instantiated as the subclass AppleM2ScalerCSCDriver and registered under
++ * that name, which is what userland matches; logs start with "dtv scaler:".
++ */
++#include "DtvSurface.h"
++
++#if defined(BCM2712)
++#include <IOKit/IOKitKeys.h>
++#include <IOKit/IOLib.h>
++#include <IOKit/IOLocks.h>
++#include <IOKit/IOMemoryDescriptor.h>
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/system.h>
++#include <libkern/c++/OSDictionary.h>
++#include <libkern/c++/OSNumber.h>
++#include <pexpert/pexpert.h>
++#include <string.h>
++#include <sys/proc.h>
++
++#include "dtv_scaler_copy.h"
++
++enum {
++	kDtvScalerCapture      = 0,
++	kDtvScalerTransform    = 1,
++	kDtvScalerAbortXfer    = 2,
++	kDtvScalerAbortCapture = 3,
++	kDtvScalerSetFilter    = 4,
++	kDtvScalerGetID        = 5,
++	kDtvScalerPerfStats    = 7,
++	kDtvScalerKernelTests  = 8,
++	kDtvScalerHistogram    = 9,
++};
++
++#define DTV_SCALER_LOG_CALLS      4
++#define DTV_SCALER_LOG_TRANSFORMS 8
++
++class DtvScaler : public IOService {
++	OSDeclareDefaultStructors(DtvScaler);
++
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(DtvScaler, IOService);
++
++static bool
++dtv_scaler_set_cap(OSDictionary *dict, const char *key, uint32_t value)
++{
++	OSNumber *num = OSNumber::withNumber((unsigned long long)value, 32);
++	if (num == NULL) {
++		return false;
++	}
++	bool ok = dict->setObject(key, num);
++	num->release();
++	return ok;
++}
++
++bool
++DtvScaler::start(IOService *provider)
++{
++	uint32_t enabled = 1;
++
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	if (PE_parse_boot_argn("dtvscaler", &enabled, sizeof(enabled)) && enabled == 0) {
++		IOLog("dtv scaler: dtvscaler=0: disabled\n");
++		return false;
++	}
++
++	static const struct {
++		const char *key;
++		uint32_t    value;
++	} caps[] = {
++		{ "IOSurfaceAcceleratorCapabilitiesMinSourceWidth",  1u },
++		{ "IOSurfaceAcceleratorCapabilitiesMinSourceHeight", 1u },
++		{ "IOSurfaceAcceleratorCapabilitiesMaxSourceWidth",  16384u },
++		{ "IOSurfaceAcceleratorCapabilitiesMaxSourceHeight", 16384u },
++		{ "IOSurfaceAcceleratorCapabilitiesMinDestWidth",    1u },
++		{ "IOSurfaceAcceleratorCapabilitiesMinDestHeight",   1u },
++		{ "IOSurfaceAcceleratorCapabilitiesMaxDestWidth",    16384u },
++		{ "IOSurfaceAcceleratorCapabilitiesMaxDestHeight",   16384u },
++		{ "IOSurfaceAcceleratorCapabilitiesMaxHUpscale",     16u },
++		{ "IOSurfaceAcceleratorCapabilitiesMaxVUpscale",     16u },
++		{ "IOSurfaceAcceleratorCapabilitiesMaxHDownscale",   16u },
++		{ "IOSurfaceAcceleratorCapabilitiesMaxVDownscale",   16u },
++	};
++
++	OSDictionary *dict = OSDictionary::withCapacity(
++	    (unsigned int)(sizeof(caps) / sizeof(caps[0])));
++	if (dict == NULL) {
++		IOLog("dtv scaler: failed to allocate capabilities dictionary\n");
++		return false;
++	}
++	for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
++		if (!dtv_scaler_set_cap(dict, caps[i].key, caps[i].value)) {
++			dict->release();
++			IOLog("dtv scaler: failed to populate capabilities dictionary\n");
++			return false;
++		}
++	}
++
++	setProperty(kIOUserClientClassKey, "DtvScalerUserClient");
++	setProperty("IOSurfaceAcceleratorCapabilitiesDict", dict);
++	dict->release();
++	setName("AppleM2ScalerCSCDriver");
++	registerService();
++	IOLog("dtv scaler: AppleM2ScalerCSCDriver registered (transfers by the CPU, nearest-neighbour scaling)\n");
++	return true;
++}
++
++/*
++ * The class userland matches by name. IOServiceMatching("AppleM2ScalerCSCDriver")
++ * makes the kernel look for instances of the class of that name alone
++ * (IOService::copyExistingServices, OSMetaClass::applyToInstancesOfClassName):
++ * the entry instantiated is this subclass, which adds nothing.
++ */
++class AppleM2ScalerCSCDriver : public DtvScaler {
++	OSDeclareDefaultStructors(AppleM2ScalerCSCDriver);
++};
++
++OSDefineMetaClassAndStructors(AppleM2ScalerCSCDriver, DtvScaler);
++
++class DtvScalerUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(DtvScalerUserClient);
++
++public:
++	task_t      fTask;
++	IOLock     *fLock;
++	mach_port_t fPort;
++	char        fName[32];  /* the process that opened, for the log */
++	uint8_t     fCalls[64]; /* calls of each selector on this connection */
++	uint32_t    fTransformsLogged;
++
++	bool initWithTask(task_t owningTask, void *securityID, UInt32 type) APPLE_KEXT_OVERRIDE;
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	void free(void) APPLE_KEXT_OVERRIDE;
++	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	IOReturn registerNotificationPort(mach_port_t port, UInt32 type,
++	    io_user_reference_t refCon) APPLE_KEXT_OVERRIDE;
++	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target,
++	    void *reference) APPLE_KEXT_OVERRIDE;
++
++private:
++	IOReturn handleTransform(IOExternalMethodArguments *args);
++};
++
++OSDefineMetaClassAndStructors(DtvScalerUserClient, IOUserClient);
++
++bool
++DtvScalerUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
++{
++	if (!IOUserClient::initWithTask(owningTask, securityID, type)) {
++		return false;
++	}
++	fTask = owningTask;
++	fPort = MACH_PORT_NULL;
++	fLock = IOLockAlloc();
++	if (fLock == NULL) {
++		return false;
++	}
++	return true;
++}
++
++bool
++DtvScalerUserClient::start(IOService *provider)
++{
++	if (OSDynamicCast(DtvScaler, provider) == NULL || !IOUserClient::start(provider)) {
++		return false;
++	}
++	bzero(fCalls, sizeof(fCalls));
++	fTransformsLogged = 0;
++	proc_selfname(fName, sizeof(fName));
++	IOLog("dtv scaler: %s opened the scaler\n", fName);
++	return true;
++}
++
++void
++DtvScalerUserClient::free(void)
++{
++	if (fPort != MACH_PORT_NULL) {
++		releaseNotificationPort(fPort);
++		fPort = MACH_PORT_NULL;
++	}
++	if (fLock != NULL) {
++		IOLockFree(fLock);
++		fLock = NULL;
++	}
++	IOUserClient::free();
++}
++
++IOReturn
++DtvScalerUserClient::clientClose(void)
++{
++	mach_port_t old = MACH_PORT_NULL;
++
++	if (fLock != NULL) {
++		IOLockLock(fLock);
++		old = fPort;
++		fPort = MACH_PORT_NULL;
++		IOLockUnlock(fLock);
++	} else {
++		old = fPort;
++		fPort = MACH_PORT_NULL;
++	}
++	if (old != MACH_PORT_NULL) {
++		releaseNotificationPort(old);
++	}
++	terminate();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++DtvScalerUserClient::registerNotificationPort(mach_port_t port, UInt32 type,
++    __unused io_user_reference_t refCon)
++{
++	mach_port_t old;
++
++	if (type != 0) {
++		return kIOReturnUnsupported;
++	}
++	IOLockLock(fLock);
++	old = fPort;
++	fPort = port;
++	IOLockUnlock(fLock);
++	if (old != MACH_PORT_NULL) {
++		releaseNotificationPort(old);
++	}
++	return kIOReturnSuccess;
++}
++
++static bool
++dtv_scaler_surface_to_image(DtvSurface *s, struct dtv_scaler_image *img)
++{
++	uintptr_t kaddr;
++	IOByteCount memLen;
++
++	if (s == NULL || s->bytesPerElement != 4 || s->elementWidth != 1 ||
++	    s->elementHeight != 1 || s->planeCount != 0 || s->memory == NULL) {
++		return false;
++	}
++	kaddr = s->kernelAddress();
++	memLen = s->memory->getLength();
++	if (kaddr == 0 || (uint64_t)s->offset >= (uint64_t)memLen) {
++		return false;
++	}
++	img->base = (uint8_t *)(kaddr + (uintptr_t)s->offset);
++	img->width = s->width;
++	img->height = s->height;
++	img->bytes_per_row = s->bytesPerRow;
++	img->length = (size_t)((uint64_t)memLen - (uint64_t)s->offset);
++	return true;
++}
++
++IOReturn
++DtvScalerUserClient::handleTransform(IOExternalMethodArguments *args)
++{
++	struct dtv_scaler_request req;
++	struct dtv_scaler_image srcImg, dstImg;
++	DtvSurface *src = NULL;
++	DtvSurface *dst = NULL;
++	uint32_t srcW = 0, srcH = 0, dstW = 0, dstH = 0;
++	IOReturn ret = kIOReturnSuccess;
++
++	if (args->structureInputDescriptor != NULL || args->structureInput == NULL ||
++	    args->structureInputSize < DTV_SCALER_REQUEST_SIZE) {
++		return kIOReturnBadArgument;
++	}
++	if (dtv_scaler_parse(args->structureInput, args->structureInputSize, &req) < 0) {
++		return kIOReturnBadArgument;
++	}
++
++	src = dtv_surface_copy(req.src_id);
++	dst = dtv_surface_copy(req.dst_id);
++	if (src != NULL) {
++		srcW = src->width;
++		srcH = src->height;
++	}
++	if (dst != NULL) {
++		dstW = dst->width;
++		dstH = dst->height;
++	}
++
++	if (src == NULL || dst == NULL) {
++		ret = kIOReturnNotFound;
++	} else if (!dtv_scaler_surface_to_image(src, &srcImg) ||
++	    !dtv_scaler_surface_to_image(dst, &dstImg)) {
++		ret = kIOReturnUnsupported;
++	} else if (dtv_scaler_transform(&srcImg, &dstImg, &req) < 0) {
++		ret = kIOReturnBadArgument;
++	}
++
++	OSSafeReleaseNULL(src);
++	OSSafeReleaseNULL(dst);
++
++	if (fTransformsLogged < DTV_SCALER_LOG_TRANSFORMS) {
++		fTransformsLogged++;
++		IOLog("dtv scaler: %s transform %u: src %u (%ux%u) rect %llu,%llu %llux%llu "
++		    "(fp 0x%llx,0x%llx 0x%llx,0x%llx) -> dst %u (%ux%u) rect %d,%d %dx%d "
++		    "cb=%s -> 0x%x\n",
++		    fName, fTransformsLogged,
++		    req.src_id, srcW, srcH,
++		    (unsigned long long)(req.src_x_fp >> 16),
++		    (unsigned long long)(req.src_y_fp >> 16),
++		    (unsigned long long)(req.src_w_fp >> 16),
++		    (unsigned long long)(req.src_h_fp >> 16),
++		    (unsigned long long)req.src_x_fp,
++		    (unsigned long long)req.src_y_fp,
++		    (unsigned long long)req.src_w_fp,
++		    (unsigned long long)req.src_h_fp,
++		    req.dst_id, dstW, dstH,
++		    req.dst_x, req.dst_y, req.dst_w, req.dst_h,
++		    req.callback != 0 ? "yes" : "no",
++		    ret);
++	}
++
++	if (ret == kIOReturnSuccess && req.callback != 0) {
++		IOLockLock(fLock);
++		if (fPort != MACH_PORT_NULL) {
++			OSAsyncReference64 ref;
++			io_user_reference_t compArg = (io_user_reference_t)req.arg;
++			bzero(ref, sizeof(ref));
++			setAsyncReference64(ref, fPort, (mach_vm_address_t)req.callback,
++			    (io_user_reference_t)req.refcon, fTask);
++			sendAsyncResult64WithOptions(ref, kIOReturnSuccess, &compArg, 1, 0);
++		}
++		IOLockUnlock(fLock);
++	}
++	return ret;
++}
++
++IOReturn
++DtvScalerUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target,
++    __unused void *reference)
++{
++	IOReturn ret = kIOReturnSuccess;
++	uint64_t out[1] = { 0 };
++	uint32_t outCount = 0;
++
++	switch (selector) {
++	case kDtvScalerCapture:
++		ret = kIOReturnUnsupported;
++		break;
++	case kDtvScalerTransform:
++		ret = handleTransform(args);
++		break;
++	case kDtvScalerAbortXfer:
++	case kDtvScalerAbortCapture:
++	case kDtvScalerSetFilter:
++	case kDtvScalerPerfStats:
++		ret = kIOReturnSuccess;
++		break;
++	case kDtvScalerGetID:
++		out[0] = 1;
++		outCount = 1;
++		break;
++	case kDtvScalerKernelTests:
++	case kDtvScalerHistogram:
++	default:
++		ret = kIOReturnUnsupported;
++		break;
++	}
++
++	for (uint32_t i = 0; i < args->scalarOutputCount; i++) {
++		args->scalarOutput[i] = i < outCount ? out[i] : 0;
++	}
++	if (args->structureOutputDescriptor == NULL && args->structureOutput != NULL) {
++		bzero(args->structureOutput, args->structureOutputSize);
++	}
++
++	uint32_t in_struct = args->structureInputDescriptor != NULL
++	    ? (uint32_t)args->structureInputDescriptor->getLength()
++	    : args->structureInputSize;
++	uint32_t out_struct = args->structureOutputDescriptor != NULL
++	    ? (uint32_t)args->structureOutputDescriptor->getLength()
++	    : args->structureOutputSize;
++
++	if (selector >= 64) {
++		IOLog("dtv scaler: %s sel %u in %u/%u out %u/%u -> 0x%x\n", fName, selector,
++		    args->scalarInputCount, in_struct,
++		    args->scalarOutputCount, out_struct, ret);
++	} else if (fCalls[selector] < DTV_SCALER_LOG_CALLS) {
++		bool last = ++fCalls[selector] == DTV_SCALER_LOG_CALLS;
++		IOLog("dtv scaler: %s sel %u in %u/%u out %u/%u -> 0x%x%s\n", fName, selector,
++		    args->scalarInputCount, in_struct,
++		    args->scalarOutputCount, out_struct, ret,
++		    last ? " (then quiet)" : "");
++	}
++	return ret;
++}
++#endif /* BCM2712 */
+diff --git a/iokit/Kernel/arm/dtv_scaler_copy.c b/iokit/Kernel/arm/dtv_scaler_copy.c
+new file mode 100644
+index 0000000..af716bd
+--- /dev/null
++++ b/iokit/Kernel/arm/dtv_scaler_copy.c
+@@ -0,0 +1,231 @@
++/*
++ * Pure C11 CPU copy and nearest-neighbour scaler for AppleM2ScalerCSCDriver
++ * in the BCM2712 kernel (see DtvScaler.cpp and dtv_scaler_copy.h).
++ *
++ * The transform request layout was read in IOSurfaceAccelerator.framework and
++ * QuartzCore of tvOS 16.6. Every rectangle is clamped to its image bounds so
++ * no caller-supplied coordinate can read or write outside a surface buffer.
++ */
++#include "dtv_scaler_copy.h"
++
++#include <string.h>
++
++static uint32_t
++read_le32(const uint8_t *p)
++{
++	return (uint32_t)p[0] |
++	    ((uint32_t)p[1] << 8) |
++	    ((uint32_t)p[2] << 16) |
++	    ((uint32_t)p[3] << 24);
++}
++
++static uint64_t
++read_le64(const uint8_t *p)
++{
++	return (uint64_t)read_le32(p) | ((uint64_t)read_le32(p + 4) << 32);
++}
++
++static int32_t
++read_le32s(const uint8_t *p)
++{
++	uint32_t v = read_le32(p);
++	int32_t s;
++
++	memcpy(&s, &v, sizeof(s));
++	return s;
++}
++
++int
++dtv_scaler_parse(const void *buf, size_t len, struct dtv_scaler_request *out)
++{
++	const uint8_t *p;
++
++	if (buf == NULL || out == NULL || len < DTV_SCALER_REQUEST_SIZE) {
++		return -1;
++	}
++	p = (const uint8_t *)buf;
++	memset(out, 0, sizeof(*out));
++	out->src_id   = read_le32(p + 0x00);
++	out->dst_id   = read_le32(p + 0x04);
++	out->callback = read_le64(p + 0x08);
++	out->refcon   = read_le64(p + 0x10);
++	out->arg      = read_le64(p + 0x18);
++	out->flags    = read_le64(p + 0x20);
++	out->src_x_fp = read_le64(p + 0x28);
++	out->src_y_fp = read_le64(p + 0x30);
++	out->src_w_fp = read_le64(p + 0x38);
++	out->src_h_fp = read_le64(p + 0x40);
++	out->dst_x    = read_le32s(p + 0x58);
++	out->dst_y    = read_le32s(p + 0x5c);
++	out->dst_w    = read_le32s(p + 0x60);
++	out->dst_h    = read_le32s(p + 0x64);
++	return 0;
++}
++
++static int
++validate_image(const struct dtv_scaler_image *img)
++{
++	uint64_t row_bytes;
++	uint64_t stride_bytes;
++	uint64_t needed;
++
++	if (img == NULL || img->base == NULL || img->width == 0 || img->height == 0) {
++		return -1;
++	}
++	row_bytes = (uint64_t)img->width * 4u;
++	if ((uint64_t)img->bytes_per_row < row_bytes) {
++		return -1;
++	}
++	stride_bytes = (uint64_t)(img->height - 1u) * (uint64_t)img->bytes_per_row;
++	if (stride_bytes > UINT64_MAX - row_bytes) {
++		return -1;
++	}
++	needed = stride_bytes + row_bytes;
++	if ((uint64_t)img->length < needed) {
++		return -1;
++	}
++	return 0;
++}
++
++static void
++copy_row(uint8_t *dst_row, const uint8_t *src_row, size_t nbytes)
++{
++	uintptr_t d = (uintptr_t)dst_row;
++	uintptr_t s = (uintptr_t)src_row;
++
++	if (d == s || nbytes == 0) {
++		return;
++	}
++	if (d + nbytes <= s || s + nbytes <= d) {
++		memcpy(dst_row, src_row, nbytes);
++	} else if (d < s) {
++		for (size_t i = 0; i < nbytes; i++) {
++			dst_row[i] = src_row[i];
++		}
++	} else {
++		for (size_t i = nbytes; i > 0; i--) {
++			dst_row[i - 1] = src_row[i - 1];
++		}
++	}
++}
++
++int
++dtv_scaler_transform(const struct dtv_scaler_image *src,
++    const struct dtv_scaler_image *dst,
++    const struct dtv_scaler_request *req)
++{
++	uint64_t sx, sy, sw, sh;
++	uint32_t c_sx, c_sy, c_sw, c_sh;
++	int64_t dx0, dy0, dw, dh, dx1, dy1;
++	int64_t cdx0, cdy0, cdx1, cdy1;
++	uint32_t c_dx, c_dy, c_dw, c_dh;
++	uint32_t step_q, step_r;
++
++	if (req == NULL || validate_image(src) < 0 || validate_image(dst) < 0) {
++		return -1;
++	}
++
++	/* Source rectangle: unsigned 16.16 fixed point rounded down; 0 = whole source. */
++	sx = req->src_x_fp >> 16;
++	sy = req->src_y_fp >> 16;
++	sw = (req->src_w_fp == 0) ? (uint64_t)src->width : (req->src_w_fp >> 16);
++	sh = (req->src_h_fp == 0) ? (uint64_t)src->height : (req->src_h_fp >> 16);
++	if (sx >= (uint64_t)src->width || sy >= (uint64_t)src->height || sw == 0 || sh == 0) {
++		return 0;
++	}
++	if (sw > (uint64_t)src->width - sx) {
++		sw = (uint64_t)src->width - sx;
++	}
++	if (sh > (uint64_t)src->height - sy) {
++		sh = (uint64_t)src->height - sy;
++	}
++	c_sx = (uint32_t)sx;
++	c_sy = (uint32_t)sy;
++	c_sw = (uint32_t)sw;
++	c_sh = (uint32_t)sh;
++
++	/* Destination rectangle: signed pixels; 0 = whole destination. */
++	dx0 = (int64_t)req->dst_x;
++	dy0 = (int64_t)req->dst_y;
++	dw = (req->dst_w == 0) ? (int64_t)dst->width : (int64_t)req->dst_w;
++	dh = (req->dst_h == 0) ? (int64_t)dst->height : (int64_t)req->dst_h;
++	if (dw <= 0 || dh <= 0) {
++		return 0;
++	}
++	dx1 = dx0 + dw;
++	dy1 = dy0 + dh;
++	cdx0 = dx0 < 0 ? 0 : dx0;
++	cdy0 = dy0 < 0 ? 0 : dy0;
++	cdx1 = dx1 > (int64_t)dst->width ? (int64_t)dst->width : dx1;
++	cdy1 = dy1 > (int64_t)dst->height ? (int64_t)dst->height : dy1;
++	if (cdx0 >= cdx1 || cdy0 >= cdy1) {
++		return 0;
++	}
++	c_dx = (uint32_t)cdx0;
++	c_dy = (uint32_t)cdy0;
++	c_dw = (uint32_t)(cdx1 - cdx0);
++	c_dh = (uint32_t)(cdy1 - cdy0);
++
++	/* Fast path: same dimensions -> row copy with memcpy. */
++	if (c_sw == c_dw && c_sh == c_dh) {
++		size_t row_bytes = (size_t)c_dw * 4u;
++		uintptr_t s_start = (uintptr_t)src->base +
++		    (uintptr_t)c_sy * src->bytes_per_row + (uintptr_t)c_sx * 4u;
++		uintptr_t d_start = (uintptr_t)dst->base +
++		    (uintptr_t)c_dy * dst->bytes_per_row + (uintptr_t)c_dx * 4u;
++
++		if (src->base == dst->base && d_start > s_start) {
++			for (uint32_t y = c_dh; y > 0; y--) {
++				uint32_t row = y - 1u;
++				const uint8_t *srow = src->base +
++				    (size_t)(c_sy + row) * src->bytes_per_row +
++				    (size_t)c_sx * 4u;
++				uint8_t *drow = dst->base +
++				    (size_t)(c_dy + row) * dst->bytes_per_row +
++				    (size_t)c_dx * 4u;
++				copy_row(drow, srow, row_bytes);
++			}
++		} else {
++			for (uint32_t y = 0; y < c_dh; y++) {
++				const uint8_t *srow = src->base +
++				    (size_t)(c_sy + y) * src->bytes_per_row +
++				    (size_t)c_sx * 4u;
++				uint8_t *drow = dst->base +
++				    (size_t)(c_dy + y) * dst->bytes_per_row +
++				    (size_t)c_dx * 4u;
++				copy_row(drow, srow, row_bytes);
++			}
++		}
++		return 0;
++	}
++
++	/* Nearest-neighbour scaling: sx_off = floor(x * c_sw / c_dw). */
++	step_q = c_sw / c_dw;
++	step_r = c_sw % c_dw;
++	for (uint32_t y = 0; y < c_dh; y++) {
++		uint32_t sy_off = (uint32_t)(((uint64_t)y * c_sh) / c_dh);
++		const uint8_t *srow = src->base +
++		    (size_t)(c_sy + sy_off) * src->bytes_per_row +
++		    (size_t)c_sx * 4u;
++		uint8_t *drow = dst->base +
++		    (size_t)(c_dy + y) * dst->bytes_per_row +
++		    (size_t)c_dx * 4u;
++		uint32_t sx_off = 0;
++		uint64_t rem = 0;
++
++		if (c_sw == c_dw) {
++			copy_row(drow, srow, (size_t)c_dw * 4u);
++			continue;
++		}
++		for (uint32_t x = 0; x < c_dw; x++) {
++			memcpy(drow + (size_t)x * 4u, srow + (size_t)sx_off * 4u, 4u);
++			sx_off += step_q;
++			rem += step_r;
++			if (rem >= c_dw) {
++				rem -= c_dw;
++				sx_off++;
++			}
++		}
++	}
++	return 0;
++}
+diff --git a/iokit/Kernel/arm/dtv_scaler_copy.h b/iokit/Kernel/arm/dtv_scaler_copy.h
+new file mode 100644
+index 0000000..a94989c
+--- /dev/null
++++ b/iokit/Kernel/arm/dtv_scaler_copy.h
+@@ -0,0 +1,56 @@
++/*
++ * Pure C11 CPU copy and nearest-neighbour scaler for AppleM2ScalerCSCDriver
++ * in the BCM2712 kernel (see DtvScaler.cpp).
++ *
++ * Parses the 0x170-byte transform request (layout read in
++ * IOSurfaceAccelerator.framework and QuartzCore of tvOS 16.6) and performs
++ * clipped 32-bit pixel copies and nearest-neighbour scaling without floating
++ * point or IOKit dependencies, so the routine can be built and tested on the
++ * host with the kernel's warning flags and sanitizers.
++ */
++#ifndef _DTV_SCALER_COPY_H
++#define _DTV_SCALER_COPY_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#if defined(__cplusplus)
++extern "C" {
++#endif
++
++#define DTV_SCALER_REQUEST_SIZE 0x170u
++
++struct dtv_scaler_image {
++	uint8_t *base;
++	uint32_t width, height, bytes_per_row;
++	size_t   length;
++};
++
++struct dtv_scaler_request {
++	uint32_t src_id;
++	uint32_t dst_id;
++	uint64_t callback;
++	uint64_t refcon;
++	uint64_t arg;
++	uint64_t flags;
++	uint64_t src_x_fp;	/* unsigned 16.16 fixed point */
++	uint64_t src_y_fp;	/* unsigned 16.16 fixed point */
++	uint64_t src_w_fp;	/* unsigned 16.16 fixed point (0 = whole source) */
++	uint64_t src_h_fp;	/* unsigned 16.16 fixed point (0 = whole source) */
++	int32_t  dst_x;
++	int32_t  dst_y;
++	int32_t  dst_w;		/* 0 = whole destination */
++	int32_t  dst_h;		/* 0 = whole destination */
++};
++
++int dtv_scaler_parse(const void *buf, size_t len, struct dtv_scaler_request *out);
++
++int dtv_scaler_transform(const struct dtv_scaler_image *src,
++    const struct dtv_scaler_image *dst,
++    const struct dtv_scaler_request *req);
++
++#if defined(__cplusplus)
++}
++#endif
++
++#endif /* _DTV_SCALER_COPY_H */
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index 5762e7a..7c6ac64 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -57,6 +57,11 @@ const char * gIOKernelConfigTables =
+     "     'IOMatchCategory' = IOWatchdog;"
+     "   },"
+     "   {"
++    "     'IOClass'         = AppleM2ScalerCSCDriver;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = AppleM2ScalerCSCDriver;"
++    "   },"
++    "   {"
+     "     'IOClass'         = DtvFramebuffer;"
+     "     'IOProviderClass' = IOPlatformDevice;"
+     "     'IONameMatch'     = 'darwintv,boot-framebuffer';"
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+index e793847..f29ea6b 100644
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -15,3 +15,5 @@ iokit/Kernel/arm/DtvFramebuffer.cpp                            optional iokitcpp
+ iokit/Kernel/arm/dtv_v3d_hw.c                                  optional iokitcpp
+ iokit/Kernel/arm/DtvV3D.cpp                                    optional iokitcpp
+ iokit/Kernel/arm/DtvAccelerator.cpp                            optional iokitcpp
++iokit/Kernel/arm/dtv_scaler_copy.c                             optional iokitcpp
++iokit/Kernel/arm/DtvScaler.cpp                                 optional iokitcpp
+-- 
+2.52.0
+

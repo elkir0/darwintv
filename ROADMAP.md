@@ -34,7 +34,8 @@ The work was closed on 2026-12-06 and resumed behind exit gates with budgets cou
 1. **Make G2b reproducible from the repository alone**: the scaler is patch 0074, with its host
    test (2026-12-08); what is left is to repeat the board boot with a kernel built from the series.
 2. **Publish the evidence** of every milestone, and one uncut video of a boot.
-3. **PCIe and RP1**: bring the link up and reach RP1's registers. It is the gate to Ethernet, USB
+3. **PCIe and RP1**: inherit the link the bootloader leaves up with `pciex4_reset=0` (measured on
+   2026-12-08) and reach RP1's registers. It is the gate to Ethernet, USB
    and GPIO, and the first track open to contributors.
 4. **Input and network**: USB host (HID keyboards), then Ethernet; Wi-Fi and Bluetooth on BCM2712.
 5. **The kernel**: secondary CPUs (PSCI), an IOKit interrupt controller, the SD card's DMA, high

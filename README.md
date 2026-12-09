@@ -41,7 +41,7 @@ the Raspberry Pi, XNU/IOKit, or Mesa:
 
 | Track | Why it matters |
 |---|---|
-| PCIe root complex and RP1 | the gate to USB, Ethernet and GPIO: the firmware leaves the link down |
+| PCIe root complex and RP1 | the gate to USB, Ethernet and GPIO; since 2026-12-08 the link can be inherited from the bootloader (`pciex4_reset=0`) |
 | Ethernet (RP1, Cadence GEM) | network for tvOS, and a faster dev loop |
 | USB host (RP1, 2× DWC3) | keyboards, storage, a remote |
 | Wi-Fi and Bluetooth (on BCM2712) | wireless, and the tvOS remote over Bluetooth |

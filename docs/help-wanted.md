@@ -31,12 +31,24 @@ What you need to work on hardware tracks:
 This track is the gate to Ethernet, USB, and the 40-pin header: all live behind the RP1 southbridge
 on PCIe root complex 2 (`pcie2`).
 
-- **State today:** No PCIe or RP1 driver exists. On hardware, the EEPROM bootloader leaves `pcie2`
+- **State today:** No PCIe or RP1 driver exists. The EEPROM bootloader brings `pcie2`
   (`0x10_00120000`, `0x9310` bytes, `brcm,bcm2712-pcie`, 4 lanes, gen 2; GIC SPIs 233–234, INTA–INTD
-  on SPIs 229–232) in root complex mode with the link down (`PCIE_MISC_PCIE_STATUS` at
-  `0x10_00124068` reads `0x1e080`: `DL_ACTIVE` and `PHYLINKUP` clear, `PERSTB` clear) and with
-  windows that differ from Linux's ([facts.md](facts.md), [pi5.md](hardware/pi5.md)).
-- **What is needed:** Drive RESCAL (`0x10_00119500`, `brcm,bcm7216-pcie-sata-rescal`) and SW_INIT
+  on SPIs 229–232) up itself, enumerates RP1 (`PCIe scan 00001de4:00000001`,
+  `RP1_CHIP_INFO 20001927` in its log) and netboots through RP1's Ethernet. With the default
+  `config.txt` it then resets the controller: our loader finds the link down (`PCIE_MISC_PCIE_STATUS`
+  at `0x10_00124068` reads `0x1e080`: `DL_ACTIVE` and `PHYLINKUP` clear; `PCIE_MISC_PCIE_CTRL` 0,
+  so PERST# asserted). **With `pciex4_reset=0`**, an official Pi 5 option of `config.txt`, it does
+  not: on 2026-12-08 the same probe read the link up (`0x3e0b0`: `DL_ACTIVE` and `PHYLINKUP` set)
+  and PERST# released (`PCIE_MISC_PCIE_CTRL` `0x4`), with the windows unchanged: outbound 0 from
+  PCIe `0x80000000` to CPU `0x1c_00000000` (1 GiB), not the window Linux programs; inbound BAR 3 (the
+  MSI-X window to `mip0`) closed ([the bench journal](https://github.com/elkir0/darwintv/blob/main/HIL_JOURNAL.md) (2026-12-08, 21:08), `logs/uart_20261208-210911.log`;
+  [facts.md](facts.md), [pi5.md](hardware/pi5.md)).
+- **What is needed, by the short road:** boot with `pciex4_reset=0`, read RP1's configuration space
+  only behind the link-up check (an access without link aborts the CPU), find where the bootloader
+  placed RP1's BAR1 and read the chip ID `0x20001927` at BAR1 + 0, quiesce RP1's Ethernet and its
+  DMA after a network boot, then open the MSI-X window to `mip0` and wire RP1's interrupts as below.
+  The state of RP1's own firmware at handoff is **to confirm**.
+- **What is needed, by the long road (as Linux does it):** Drive RESCAL (`0x10_00119500`, `brcm,bcm7216-pcie-sata-rescal`) and SW_INIT
   (`0x10_01504318`, `brcm,brcmstb-reset`, bridge line 44 = bank 1 bit 12), program the outbound
   window (CPU `0x1f_00000000` to PCIe `0x0`) and the three inbound windows (including PCIe
   `0xff_fffff000` to `mip0` at `0x10_00130000`, `brcm,bcm2712-mip`, raising edge-triggered GIC SPIs
@@ -58,8 +70,9 @@ on PCIe root complex 2 (`pcie2`).
   `dtv rp1: 1de4:0001 chip id 0x20001927, BAR1 mapped at 0x1f00000000`, and an MSI-X interrupt
   firing on its GIC SPI.
 - **Open questions:** [Q23](open-questions.md) (plus [Q11](open-questions.md) and [Q55](open-questions.md) for GIC SPI delivery).
-- **Difficulty:** **very hard** — requires bringing up the Broadcom PCIe host bridge, resets, ATUs,
-  and `mip0` MSI-X routing from scratch on real silicon.
+- **Difficulty:** **hard** — the link can be inherited from the bootloader (`pciex4_reset=0`),
+  but RP1's BARs, its interrupts through `mip0` and MSI-X, and every peripheral behind it are still
+  to do on real silicon; the long road adds the Broadcom PCIe host bridge from scratch.
 
 ### 2. Ethernet (RP1 Cadence GEM / `macb`)
 

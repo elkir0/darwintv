@@ -2663,6 +2663,48 @@ of Mesa; and a comment at 17:28 gives the state (the boot screen drawn by the GP
 the first setup stopped at FairPlay, the wall not crossed). #13 unchanged, nothing sent to Mesa.
 The local branch `publish-pi5-tvos-gpu` is what was published.
 
+### 2026-12-08, 21:08 to 21:11 — `pciex4_reset=0`: the bootloader leaves the link to RP1 up (Q23)
+
+*Why.* The documentation of `config.txt` has an option for the Pi 5 that this repository had not
+read, `pciex4_reset`: "By default, the PCIe x4 controller used by `RP1` is reset before starting
+the operating system. If this parameter is set to `0` then the reset is disabled allowing operating
+system or bare metal code to inherit the PCIe configuration setup from the bootloader"
+(raspberrypi/documentation, `documentation/asciidoc/computers/config_txt/boot.adoc`). The probe of
+2026-12-06 10:15 read the link down with the default. The author asked for this test before a
+post on the Raspberry Pi forums; the session "DarwinTV Pi5 bringup: V3D 7.1 diagnostics" handed
+the bench over at 21:08:43, neutral, its card in the Pi 5 (not read by this run).
+
+*The run (`logs/uart_20261208-210911.log`, power on at 21:09:17.1).* `build/netboot/pi5-pcie-keep`:
+the tree of the probe of 2026-12-06 10:15 unchanged (loader `c4f66d4e…`, the read-only probe
+payload `b50904a7…`, the same DTB), its `config.txt` with one line more, `pciex4_reset=0` (457
+bytes, read by the firmware at 15.59 s). `hil setup`, then `hil run --deploy
+build/netboot/pi5-pcie-keep --timeout 60 --expect "payload done" --wait-sd 0`: `payload done` at
++24.7 s of the capture. Every register of the probe reads as at 10:15 on 2026-12-06 but two:
+
+| Register | 2026-12-06 10:15 (default) | 21:09 (`pciex4_reset=0`) |
+|---|---|---|
+| `PCIE_MISC_PCIE_STATUS` | `0x1e080` | `0x3e0b0` |
+| `PCIE_MISC_PCIE_CTRL` | `0x0` | `0x4` |
+
+Read with `pcie-brcmstb.c` as in that entry: bits 5 (`DL_ACTIVE`) and 4 (`PHYLINKUP`) of the status
+are set, so the link is up; bit 2 of `PCIE_MISC_PCIE_CTRL` (`PERSTB`) is set, so PERST# is released.
+Bit 17 of the status (`0x20000`) is set too, not decoded. The windows are those of 10:15: outbound
+0 from PCIe `0x80000000` to CPU `0x1c_00000000`, 1 GiB, and the same inbound BARs. The firmware's own
+lines are the same in both runs (`PCI2 init`, `PCI2 reset`, `PCIe scan 00001de4:00000001`,
+`RP1_CHIP_INFO 20001927` at 4.0 s, then the network boot through `RP1_NET`); with the option it
+leaves the controller as it is when it starts the OS.
+
+So a kernel can inherit the link to RP1 instead of bringing it up. Not read yet: RP1's
+configuration space (where the bootloader placed BAR1; the outbound window suggests PCIe
+`0x80000000`, CPU `0x1c_00000000`, unverified), the chip id through BAR1, the state of RP1's
+Ethernet and its DMA after the network boot, `mip0`. Next: a probe that reads the configuration
+space of bus 1 only behind the link-up check (an access without link aborts the CPU,
+`pcie-brcmstb.c` :919), then BAR1 + 0.
+
+*The bench at 21:10:20: neutral* (plug off, the TFTP root empty, the service uninstalled, its check
+failing on what it removed as expected, the EEPROM untouched). Handed back to the session
+"DarwinTV Pi5 bringup: V3D 7.1 diagnostics".
+
 ## Dead ends (do not retry)
 
 | Idea | Why not |

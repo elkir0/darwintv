@@ -29,7 +29,7 @@ Extracted with the repository's tool and decoded with a decoder written for this
 
 | Fact | Value | How it was read |
 |---|---|---|
-| Entry | `kernelcache.release.j42d`, 18,961,716 bytes, SHA-256 `d1879aeb…f75948d`, the same bytes as the copy already in `../darwintv-apple/extract/` | `python -m tools.ipsw extract … --out /tmp/dtv-S/kc` |
+| Entry | `kernelcache.release.j42d`, 18,961,716 bytes, SHA-256 `d1879aeb…f75948d`, the same bytes as the copy already extracted outside the repository | `python -m tools.ipsw extract … --out /tmp/dtv-S/kc` |
 | Container | IM4P of type `krnl`, `KernelCacheBuilder_release-2429.140.2`; one OCTET STRING of 18,961,653 bytes at offset 63 | a DER walk |
 | Payload | not LZFSE: magic `complzss`, Adler-32 `0xefbbd5f1`, uncompressed 38,617,088, compressed 18,912,117 (big-endian), then zeros to +0x180 where the LZSS stream starts | `compression_tool -decode` from byte 64 fails: "could not auto-detect compression type" |
 | Decoder | flags LSB first, a set bit is a literal, a match is two bytes of Okumura's LZSS.C in a 4096-byte ring that starts empty, cursor at 4078; the output has the size and the Adler-32 of the header | `/tmp/dtv-S/scripts/lzss.py` |

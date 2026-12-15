@@ -2,7 +2,7 @@
 
 - **Status:** proposed; applied as gated experiments since 2026-12-06, for Anthony to confirm or revert
 - **Date:** 2026-12-06
-- **Deciders:** the agent that executed step C of `NEXT_TASK.md`, which asked for the study before the choice
+- **Deciders:** the agent that ran the study this record follows
 
 ## Context
 

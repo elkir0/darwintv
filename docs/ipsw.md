@@ -104,13 +104,24 @@ Do not expect an FDT, and do not copy Apple's hardware nodes: they describe a t7
 ## `OS` DMG
 
 The `OS` entry is an LZFSE-compressed UDIF that holds a case-sensitive APFS volume.
-On a Mac it mounts read-only, without any other tool:
+On a Mac it mounts read-only, without any other tool, on macOS 14 and earlier:
 
 ```sh
 unzip -j "$IPSW_PATH" 096-56462-077.dmg -d ../darwintv-apple/extract
 hdiutil attach -readonly -nobrowse -noautoopen ../darwintv-apple/extract/096-56462-077.dmg
 # -> /Volumes/ParisG20M73.J42dOS
 hdiutil detach /dev/diskN
+```
+
+On macOS 27.0.1 the volume no longer mounts with `hdiutil attach` alone
+(`hdiutil: attach failed - aucun système de fichiers montable`): attach the device without a file
+system, then mount the volume:
+
+```sh
+hdiutil attach -readonly -nomount ../darwintv-apple/extract/096-56462-077.dmg
+# -> /dev/disk21s1
+diskutil mount readOnly /dev/disk21s1
+# -> /Volumes/ParisG20M73.J42dOS
 ```
 
 On Linux:

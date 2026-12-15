@@ -66,7 +66,7 @@ a segment table, the ADT, the command line and the Mach-O segment data. The load
 ```sh
 # on the build host, after the macOS/GitHub Actions XNU build
 scripts/mkpayload.sh kernel.development.bcm2712 \
-    --cmdline "debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress"
+    --cmdline "debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress"
 
 sudo mount /dev/sdX1 /mnt/boot
 sudo cp payload.bin /mnt/boot/

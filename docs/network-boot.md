@@ -19,7 +19,7 @@ For a network-first boot with an SD fallback:
 ```ini
 BOOT_ORDER=0xf12
 BOOT_UART=1
-TFTP_IP=192.168.9.103
+TFTP_IP=198.51.100.103
 TFTP_PREFIX=1
 TFTP_PREFIX_STR=darwintv/
 ```
@@ -102,7 +102,7 @@ This host uses the Arch `tftp-hpa` package, which serves from `/srv/tftp/` via
 sudo pacman -S tftp-hpa
 make publish-netboot
 sudo systemctl enable --now tftpd.service
-sudo ufw allow from 192.168.9.0/24 to any port 69 proto udp
+sudo ufw allow from 198.51.100.0/24 to any port 69 proto udp
 tftp 127.0.0.1 -c get darwintv/config.txt /tmp/tftp-test.txt
 ```
 
@@ -116,7 +116,7 @@ Use this only if the PC can be the DHCP server for the Pi's segment:
 
 ```ini
 interface=eth0
-dhcp-range=192.168.50.100,192.168.50.200,12h
+dhcp-range=198.51.100.100,198.51.100.200,12h
 enable-tftp
 tftp-root=/srv/darwintv-tftp
 ```

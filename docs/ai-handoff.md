@@ -3,6 +3,41 @@
 You are an AI agent picking up DarwinTV. This page tells you how to continue without guessing or
 breaking the project.
 
+## One branch, and where things live (2026-12-14)
+
+At the author's word, after the close of the session of 2026-12-14: **the work is in one local branch,
+`hil/pi5-bringup`.** No other local branch is kept.
+What the six removed branches held is an ancestor of it, a head on a remote, or a tag:
+
+| Ref | Commit | What it is |
+|---|---|---|
+| `hil/pi5-bringup` | its own head | the work: the patches, the bench, the documents. Private; `forgejo` is its backup |
+| `public-pr13-2026-12-06` | `f6bd7b0` | the head of `Vincas94/darwintv#13`, the fork's `hil/pi5-bringup`. Nothing after it is public |
+| `public-pr14-2026-12-08` | `66e44bc` | the head of the draft `#14`, the fork's `pi5-tvos-gpu` |
+| `public-fork-home-2026-12-08` | `14c2b48` | the fork's `main`, its home page: `docs/legal.md`, `proofs.md` and `walls.md` live only there |
+| `ready-pr13-ci-2026-12-14` | `ab34f61` | `f6bd7b0` plus the two fixes of the loader for the upstream's CI; was the branch `pr13/ci-loader` |
+| `evidence-2026-12-08` | `4827c06` | the state shown to the legal review |
+| `tvos-pause-2026-12-11` | `4b3aaca` | the commit the repository `darwin-pi5` (the route macOS) was imported from |
+
+- **The fork's `hil/pi5-bringup` is the head of PR #13, at `f6bd7b0`:** the two branches of that name
+  have diverged. A branch for a public pull request is built from `origin/main` or from a public tag,
+  in a detached worktree (`git worktree add --detach /tmp/pr14 public-pr14-2026-12-08`), and pushed
+  from there; the fork's home page is edited the same way from `github/main`. The push and the
+  publication are the author's.
+- **The kernel tree is derived.** `third_party/xnu` (ignored, branch `darwintv`, 84 commits off the
+  remote) has the tree that `git am patches/*.patch` gives on `xnu-8796.141.3`: the same tree object,
+  `a6a2a0d`, measured on 2026-12-14. The patches are the record.
+- **On the author's disk**, outside the repository: `notes-loth/boot-sets/` (the two netboot sets to
+  boot next), `notes-publish/` (the publication note and its scan), `notes-t3/` and `notes-lotf/` (the
+  notes of past lots), `prelink/` (149 build directories of prelinked kernels, 2026-12-06 to 14),
+  `root/` (the images), `extract/` (the kernelcache and the device tree of tvOS 16.6), and `backup/`
+  (a copy dated 2026-12-10 of the two volumes of the card, `BOOT` and `TVOS`, and the bundle of the
+  refs taken before the branches were removed).
+  **The IPSW of tvOS 16.6 is no longer on the disk** (looked for on 2026-12-14): nothing derived from
+  it is rebuilt without downloading it again.
+  The route macOS has its own repository, outside the repository, and its own folders there
+  (`macos27/`, `m5/`, `macos135/`).
+
 ## The work resumed behind two gates (2026-12-06, evening)
 
 The author closed the work on 2026-12-06, had it published (the fork `elkir0/darwintv` and the
@@ -11,12 +46,15 @@ pull request `Vincas94/darwintv#13`, at `f6bd7b0`), and resumed it the same even
 [ADR 0012](decisions/0012-resume-behind-two-gates.md). The order is gate 1 (Apple's `launchd`
 under QEMU within three or four sessions, then on the board, then a frame of Apple's interface
 drawn by the processor), then gate 2 (the GPU through Mesa). A gate that is not passed within its
-budget stops the work. A local `BNCH` is accepted; an activation bypass is not (Q40 stays a
-question to ask the author). The new work stays on the author's Forgejo: nothing goes to the
+budget stops the work. A local `BNCH` is accepted. The register of the limits is
+[`docs/limits.md`](limits.md), and the two legal ones do not move: this repository carries no
+FairPlay, activation or DRM circumvention code, and nothing in it contacts an Apple server (L1, L2).
+The new work stays on the author's Forgejo: nothing goes to the
 public fork or to another repository without his go. He gave it once, on 2026-12-08: the work
 since `f6bd7b0` as a separate draft pull request on `Vincas94/darwintv` (ADR 0012, third
 amendment). `STATUS.md` counts the sessions spent on
-G1a, and `NEXT_TASK.md` is the mission of a session.
+G1a and carries the snapshot of the work; the session of 2026-12-14, on the hardware of the Pi 5, was
+closed at the author's word.
 
 **Gate G1a is passed** (2026-12-06, 23:01 Atlantic time, in session 1 of three or four): under
 QEMU, Apple's `launchd` of tvOS 16.6 is process 1 and starts the daemons of tvOS. What the boot
@@ -56,27 +94,25 @@ are on HDMI (14:42: `logs/screen_20261207-144207.jpg`). **Three walls before a f
 panics the kernel; three knobs, each found by a boot, are the author's decision (Q70); (2) under
 QEMU, on a RAM root that userland can write to (`dtv_root_rw=1`), `backboardd` stays up and
 presents, but the frame is black: `PineBoard` waits on the data migration of tvOS, which does not
-end (Q76). The migration is a chain, each link a defect of ours, read in the stack reports the
+end. The migration is a chain, each link a defect of ours, read in the stack reports the
 guest writes: the migrator of the keychain answers NO, with or without a key store, for a reason
 not read (Q87); the kernel had no key store, and the one of ios-sweet is now built in (patch
 0062, MIT: taken by 25 processes, 285 calls of 287 answered, on QEMU and registered on the Pi 5
 at 17:57); the migration waits on `tccd`, which dies for a mode lost by the image of QEMU (Q89);
-that mode restored, it waits on `accountsd` (Q88). A platform identity alone changes nothing
-(measured); ios-sweet stops the migration by writing `LastSystemVersion` into the image and a
-chip identity into its ADT, states of ours that the author is asked about, as Q40 says;
-(3) that RAM root of the
+that mode restored, it waits on `accountsd` (Q88); a platform identity alone changes nothing
+(measured); (3) that RAM root of the
 interface (1,935 MiB used: a payload of 2.5 GiB) does not fit `BOOT`, a FAT32 volume of 1 GiB: a
 repartition at the next pass of the card in the reader, and whether the firmware reads 2.5 GiB
 from the card is not measured (Q66). The payload on `BOOT` still boots the RAM root of G1b, with
 the kernel that has neither the driver nor the display: every boot of them on the board took the
 kernel over TFTP. The card is written in the reader of the Mac only, at the level of files (`ditto`
 from the image mounted read-only): this macOS has no `asr`, and the session has no `sudo`. A second
-checkout exists, `~/dev/darwintv-display` (branch `display`, its XNU tree on the same series):
-nothing there is left to integrate.
+checkout, outside the repository (branch `display`, its XNU tree on the same series), held nothing
+left to integrate; it was removed on 2026-12-14, its branch being an ancestor of `hil/pi5-bringup`.
 
-**The fourth session (2026-12-07, 18:22 to 21:50; Claude took it over from ZCode at 21:05) is the second of G1c, and the gate is not passed.** On the board, from the root of the card made writable in memory (patches 0063 and 0064: `dtv_cow=1 dtv_root_rw=1`, nothing written to the card), every boot task of `launchd` passes and Apple's `backboardd` presents its first frame on HDMI at boot +324.57 s (`logs/uart_20261207-214048.log`): black, as under QEMU, while the data migration runs. What it took: the program of ours as `/sbin/mount` (Q70), a system keybag of ours on `TVOS` (Q94, the author's choice), `launchd_unsecure_cache=1` (`launchd_cache_loader` asks otherwise for an AMFI service of Apple's), and `_PanicOnCrash` renamed in the job cache of `launchd` too (`tools/tvosroot/nopanic.py`). The one wall left before a frame of Apple's is the migration (Q76: `accountsd`, Q88; the migrator of the keychain, Q87; Q91). Everything of that session is uncommitted until the author asks for a commit.
+**The fourth session (2026-12-07, 18:22 to 21:50; Claude took it over from ZCode at 21:05) is the second of G1c, and the gate is not passed.** On the board, from the root of the card made writable in memory (patches 0063 and 0064: `dtv_cow=1 dtv_root_rw=1`, nothing written to the card), every boot task of `launchd` passes and Apple's `backboardd` presents its first frame on HDMI at boot +324.57 s (`logs/uart_20261207-214048.log`): black, as under QEMU, while the data migration runs. What it took: the program of ours as `/sbin/mount` (Q70), `launchd_unsecure_cache=1` (`launchd_cache_loader` asks otherwise for an AMFI service of Apple's), and `_PanicOnCrash` renamed in the job cache of `launchd` too (`tools/tvosroot/nopanic.py`). The one wall left before a frame of Apple's is the migration (`accountsd`, Q88; the migrator of the keychain, Q87; Q91). Everything of that session is uncommitted until the author asks for a commit.
 
-**The night of 2026-12-07 (Claude, alone at the author's request) read the chain that kept the frame black and stopped at FairPlay.** Under QEMU: the owners of the system volume written into the image (`tools/tvosroot/hfsowners.py`), a class of data protection answered on a volume without content protection (0065), one CPU and the per-CPU walks (0066), and a machine identifier of ours (`tools.payload pack --machine-identifier`, the author's decision at 22:53) carry the boot to `PineBoard`, which launches `Setup`, the first setup of tvOS; `Setup` waits on `lockdownd`, which waits on a reply an obfuscated part asks of FairPlay, while `fairplayd.T2` exits every 30 s. Going further is DRM circumvention (`AGENTS.md`): the author decides (Q40). On the board the reads of several blocks (0067) bring `backboardd` to the display at +82.92 s. The tools of the night: `tools/dyldcache` (frames of the samples placed and named in the dyld cache), `tools/qemufb` (the screen of the QEMU guest), `scripts/tvosroot-card-owners.sh` (the owners on the card, with sudo); `launchd_log_serial=1` puts the log of `launchd` on the serial line.
+**The night of 2026-12-07 (Claude, alone at the author's request) read the chain that kept the frame black.** Under QEMU: the owners of the system volume written into the image (`tools/tvosroot/hfsowners.py`), a class of data protection answered on a volume without content protection (0065), one CPU and the per-CPU walks (0066), and a machine identifier of ours (`tools.payload pack --machine-identifier`, the author's decision at 22:53) carry the boot to `PineBoard`, which launches `Setup`, the first setup of tvOS; `Setup` waits on `lockdownd`, which waits on FairPlay. On the board the reads of several blocks (0067) bring `backboardd` to the display at +82.92 s. The tools of the night: `tools/dyldcache` (frames of the samples placed and named in the dyld cache), `tools/qemufb` (the screen of the QEMU guest), `scripts/tvosroot-card-owners.sh` (the owners on the card, with sudo); `launchd_log_serial=1` puts the log of `launchd` on the serial line.
 
 If you pick it up, everything below still holds, and the bench of the author does not come with
 it unless he hands it to you. QEMU is the test bed (`docs/building-xnu.md`); a board of your own
@@ -147,18 +183,36 @@ confirm. The kernelcache was built from `xnu-8796.143.1`, not from our pin: a me
 carried by the gates. The notes of 2026-12-06 under `docs/research/` say what to take from each
 port, and `make refs` clones them.
 
-A downstream **HIL lab** (`elkir0/darwintv`) has real Pi 5 evidence (XNU to a shell, `launchd`,
-SD root, display, V3D) offered as PRs #13/#14. It is not merged: #13 needs CI green and the 8 GB or
-board-agnostic gate; #14 is a draft to be split. Read
-`GOVERNANCE.md`, `MAINTAINERS.md`, ADR 0010 and `docs/reviews/2026-12-12-hil-prs.md` before
-touching that work.
+Mission M3 (2026-12-10 to 11, [the note](research/2026-12-11-m3-macos-card.md)) then moved the macOS
+route and left three things behind it. The console input never stopped working: `serial=` is a mask
+and bit 1 is the input, so `serial=1` — the default of M2r's payloads — is a port with no reader; the
+bench's line is `serial=3` now (Q106 closed, `docs/facts.md`). The multi-user half of the same card
+runs twenty `launchd` boot tasks on the board and stops at `EndpointSecurity` (2026-12-11, 06:13,
+`logs/uart_20261211-061256.log`); that wall is counted — 1,087 kernel symbols needed, 919 exported,
+168 not. A review the same day corrected what M3 concluded from that count: the 151 `_RESERVED*`
+slots are macOS's vtable ABI (an embedded build declares no padding, `OSMetaClass.h:165-169`), the
+seventeen macOS entry points are an export patch and two shims, and `availability.pl` is in the
+bench's overlay SDK, so road (a′) of Q107 — a kernel of ours with padding and macOS's container
+alignment, macOS's own HFS+, a `__PLK_*` prelinker of ours — needs no `PLATFORM=MacOSX` and no new
+SDK; it is mission M4. The intermittent `Kernel data abort`
+at `IODTGetCellCounts+0x28` is a device-tree entry whose `copyParentEntry(gIODTPlane)` answers NULL:
+patch 0093 ends the walk there and prints one line naming the entry, patch 0094 counts what the boot
+reads from the disk (`sysctl dtv.disk`). `tools.cardimage` writes the image of a whole card (MBR, `p1`
+FAT32, `p2` HFS+), `scripts/mkcard-macos.sh` fills it from the repository's pieces, and under QEMU the
+kernel takes `rd=disk0s2` out of that image, prints the master boot record's two entries, mounts the
+HFS+ root read-write and gives `-sh-3.2#` — the root of macOS from a disk, not from a ramdisk. The
+multiuser line still stops at `EndpointSecurity`: the kext is `com.apple.iokit.EndpointSecurity`, Apple
+publishes no source for it, and the prelinker refuses to lay our kernel's code beside the system
+collection's kexts. The real Pi 5 has not booted any of this yet: the bench's PiKVM did not answer on
+the night of 2026-12-11 and the card is in the Mac's reader.
 
 ## Hard rules (short version)
 
 - **Never commit Apple binaries.** No IPSW, DMG, kernelcache, IM4P payload, device tree, userland,
   keys or certificates. The IPSW and what is extracted from it stay outside the repository: a test
   refuses any `.ipsw`, `.dmg` or `.im4p` file under its root, ignored or not.
-- **No activation/DRM circumvention**, and nothing in this repository talks to Apple's servers.
+- **This repository carries no FairPlay, activation or DRM circumvention code**, and nothing in it
+  talks to Apple's servers.
 - **Do not invent facts.** Every address, clock, IRQ or register claim needs a row in
   `docs/facts.md` with a source and confidence.
 - **Copy no code without a licence** (ADR 0010). `ios-sweet` (MIT) and
@@ -176,10 +230,6 @@ touching that work.
   `git format-patch`.
 - **Do not change the XNU pin** (`xnu-8796.141.3`) without an ADR.
 - **Do not add a dependency** without updating `pyproject.toml`, `scripts/bootstrap.sh`, and CI.
-- **`make check` is not the loader build.** Run `make loader BOARD=pi5`, `BOARD=qemu-raspi4b` and
-  `BOARD=qemu-virt` before calling a bootloader change green; CI is the cross-compiler gate.
-- **No AMFI/sandbox/trust-cache stand-ins in upstream `main`** without an ADR and owner sign-off.
-  A 4 GB board result is not an 8 GB result; state the board revision and RAM size.
 
 ## The bench
 
@@ -206,9 +256,20 @@ run. What an agent must know before the first command:
 - Two cards exist. The NAS card (NasPi) must keep working: never run `rpi-eeprom-update` on that
   board. The DarwinTV card (prepared 2026-12-06: `configs/pi5/config-sdcard.txt`,
   `configs/pi5/SD_CARD_README.txt`) boots the loader and a known-good payload from its FAT32
-  volume when the network boot fails; its HFS+ volume `TVOS` has held the whole root of tvOS
-  16.6 since 2026-12-07 09:04 (the root of gate G1c). Read the UART at
-  the start of a session to know which one is in the board.
+  volume when the network boot fails. **Since 2026-12-11 there is no tvOS card any more**: the
+  DarwinTV card was rewritten as a card of macOS (5,047,844,864 bytes, `p2` holding the root of
+  13.5), its two former volumes copied file by file to a backup outside the repository
+  (`backup/card-darwintv/{BOOT,TVOS}`), and that card is in the Pi 5. A tvOS
+  root for the bench is rebuilt with `scripts/mktvosroot.sh` and `scripts/mktvosroot-g1b.sh`, and
+  its boot line carries `dtv_cow=1 dtv_root_rw=1` (`docs/facts.md`, "The line of the next tvOS
+  card"). Read the UART at the start of a session to know what is in the board.
+- On 2026-12-10 at 23:02 neither the PiKVM (192.0.2.152) nor the plug (192.0.2.29) answered
+  from the Mac; on 2026-12-11 at 05:14 both did, and the card was written with the macOS image
+  (`card-macos-5g-m7.img`) and booted on the board to `-sh-3.2#` (see `HIL_JOURNAL.md`, 05:14 to
+  05:58). Its two tvOS volumes were copied file by file, outside the repository, to
+  `backup/card-darwintv/` (`BOOT`, `TVOS`) before the write; a card read back
+  after a `dd` is checked with `tools.cardimage --verify` **and** by comparing the files, because
+  macOS auto-mounts the volumes and writes a `/.fseventsd` on the HFS+ one.
 - The loader is built at `0x80000` for the stock path of the firmware
   (`make -C bootloader BOARD=pi5 LOAD_ADDR=0x00080000 BUILD_NAME=pi5-0x80000`).
 

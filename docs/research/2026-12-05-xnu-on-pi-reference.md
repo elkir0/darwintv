@@ -28,7 +28,7 @@ The reference port is not based on xnu-8796.101.5. Branch `xnu-on-pi` is 23 comm
 It is therefore a forward-based reference: 134 files, +4412/-158 over its own base, and every hunk has to be carried down to 8796.141.3 by hand.
 Page size is 4 KiB only because of an explicit override. The GIC, PSCI, PL011 and RNG200 drivers contain no page-size constants.
 
-Notation: `R/` = /tmp/dtv-ref/xnu-on-pi/ (clone, HEAD 0c7ff38). `X/` = /Users/anthony/dev/darwinTV/third_party/xnu/ (8796.141.3, read-only).
+Notation: `R/` = /tmp/dtv-ref/xnu-on-pi/ (clone, HEAD 0c7ff38). `X/` = `third_party/xnu/` (8796.141.3, read-only).
 Two things I did beyond the literal clone, both inside the rules:
 - `git fetch --depth 1` of commit ac9718f into `R/`, to diff port-only changes (no commits; `git status` clean).
 - Read the companion repo `tansanrao/xnu-on-pi` `loader/` files through the GitHub API for section 8 (no clone, nothing written).

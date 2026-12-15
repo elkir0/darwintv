@@ -46,8 +46,7 @@ So `fsck` and `mount -P` answer 0 and `launchd` goes on.
 Two lines of shell, under BSD-2-Clause-Patent.
 
 **The first boot.**
-It never runs one: the Data volume is seeded at build time with `.AppleSetupDone`, a managed
-preference that skips 28 panes of Setup Assistant, an administrator account and an auto-login
+It never runs one: the Data volume is prepared at build time by a step outside this repository
 (`image/seed_settings.py:159-238`).
 That is a state of macOS written to skip a step: it is read here, not ported (Q40).
 The project never meets the data migration of a restore, so it says nothing on Q76.

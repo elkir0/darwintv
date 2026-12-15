@@ -29,5 +29,7 @@
 ## Legal
 
 - Do not distribute Apple IPSWs, kernelcaches, device trees, userland, keys or certificates.
-- Do not bypass activation/DRM.
+- A local stand-in for a daemon is logged and named in the register, as patch 0062's `AppleKeyStore`
+  is. This repository carries no FairPlay, activation or DRM circumvention code, and no Apple server
+  is contacted. The register is [`limits.md`](limits.md).
 - See `NOTICE`, `THIRD_PARTY_LICENSES.md`, `docs/tvos.md`.

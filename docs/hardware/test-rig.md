@@ -46,8 +46,8 @@ Mac (build host) ── WiFi ──► PiKVM "pikvm" (Pi 4) ── USB ──►
 |---|---|
 | Capture | MS2109/MS2130 stick (`345f:2130`) on the PiKVM, 1080p, hardware JPEG snapshots |
 | Input | The connector the firmware calls HDMI1: `display: DISP0: HPD=0 EDID=none #0 DISP1: HDMI HPD=1 EDID=ok #2` |
-| Snapshot | `hil_tools/hil-screen` (`GET /api/streamer/snapshot`, ustreamer socket as fallback) |
-| No signal | The stick streams black with the Pi 5 off or halted: the verdict comes from the image, not the stream state |
+| Snapshot | `hil_tools/hil-screen`: `GET /api/streamer` for the state, then `GET /api/streamer/snapshot` (the socket of ustreamer as fallback, for the record) |
+| No signal | With the Pi 5 off or halted the stick streams black and the verdict comes from the image. When the streamer is offline (the stick off the PiKVM's USB bus, as from 2026-12-10 to 2026-12-14) it draws its own placeholder, `< NO LIVE VIDEO >`, lit like a picture: the streamer's state decides and the tool says `pas de signal (le stick ne fournit aucune image)` |
 
 ## Power control
 

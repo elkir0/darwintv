@@ -116,7 +116,7 @@ make -C tools/init
 .venv/bin/python -m tools.payload pack \
     --kernel third_party/xnu/BUILD/obj/RELEASE_ARM64_BCM2712/kernel.release.bcm2712 \
     --phys-base 0x43000000 --mem-size 0x7D000000 --board virt --ramdisk tools/init/dtv-init \
-    --cmdline "debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress rd=md0 allow_static_exec" \
+    --cmdline "debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=md0 allow_static_exec" \
     --out build/xnu-virt/payload.bin
 export CROSS_COMPILE="$PWD/hil_tools/cross/bin/aarch64-linux-gnu-"   # a Mac only
 make qemu BOARD=qemu-virt-dtb QEMU_EXTRA="-initrd build/xnu-virt/payload.bin"
@@ -166,6 +166,33 @@ The older `xnu-on-pi5` branch (RPI4, with `pexpert/arm/pe_gicv2.c`) is on the sa
 | `start.s`: timer routing before the MMU | not mirrored: it is Pi 3 hardware, and the BCM2712 takes its timer through the GIC (not done) |
 | `pe_serial.c`: mini UART | replaced by the PL011 driver of patch 0014 |
 
+### The variant at the macOS kext ABI (M4)
+
+`DTV_KEXT_ABI_MACOSX=1` on make's command line compiles the same tree to the layout a macOS kext
+expects, and exports the names it binds to (patches 0095 and 0096; `docs/patches.md`):
+
+```sh
+MACHINE_CONFIGS=BCM2712 XNU_MACHINE_FLAGS=-DARM64_BOARD_CONFIG_BCM2712 \
+    scripts/build-xnu.sh -j8 DTV_KEXT_ABI_MACOSX=1
+```
+
+`makedefs/MakeInc.def` then adds `-DDARWIN_TV_KEXT_ABI_MACOSX` to `CFLAGS` and `SFLAGS`;
+`libkern/libkern/c++/OSMetaClass.h` sets `APPLE_KEXT_VTABLE_PADDING` 1 and, with it,
+`APPLE_KEXT_ALIGN_CONTAINERS` 1; `config/Makefile` adds
+`config/Private.arm64.darwintv.exports` to the export lists; `osfmk/kern/kalloc.c` compiles
+`kalloc_external()`/`kfree_external()` and the aliases `_kalloc`/`_kfree` name them; and
+`bsd/kern/kern_csr_nvram.c` compiles Apple's `csr_check()` — this board's configuration has no
+`CONFIG_CSR`.
+
+Two things to know before switching it on:
+
+- **`make` does not track a changed `CFLAGS`.** A build that switches the variable in the same
+  `BUILD/obj/RELEASE_ARM64_<machine>` links the previous variant's names (it stops on
+  `IOWorkLoop::_RESERVEDIOWorkLoop2() referenced from <initial-undefines>`) — give the variant its
+  own object tree, or discard `BUILD/obj/RELEASE_ARM64_<machine>` and `all-kpi.exp` before it.
+- **The default build is the embedded one**, and stays byte-for-byte what it was: 5,815 exported
+  names, 10,477,440 bytes for `mach.release.bcm2712` (`nm`, diff empty, 2026-12-11).
+
 ## Step 4 — pack a payload
 
 The loader expects a `payload.bin`:
@@ -201,7 +228,7 @@ builds `boot_args` behind it and jumps. Checked under QEMU with the test stub an
 - QEMU `virt` first (`BOARD=qemu-virt-dtb`): done up to process 1 (commands under "Boot it under
   QEMU").
 - Pi 5 via TFTP (`docs/network-boot.md`); on the bench, the `hil_tools/` loop (`HIL_JOURNAL.md`).
-- Boot args: `debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress`, then `rd=md0 allow_static_exec`
+- Boot args: `debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress`, then `rd=md0 allow_static_exec`
   when the payload carries the RAM disk.
 - Success: XNU banner, platform expert, the root mounted, `load_init_program`, then a first line
   from process 1.

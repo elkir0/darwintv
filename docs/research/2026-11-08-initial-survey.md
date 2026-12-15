@@ -72,8 +72,6 @@ Key facts that transfer to any non-Apple port:
   no data protection. `launchd_unsecure_cache=1`, `wdt=-1`, etc.
 - **No GPU**: CoreAnimation is rendered on the CPU and copied into the bootloader's
   framebuffer. Touch over I2C, power/volume over PMIC.
-- **Activation** uses the native "Hactivation" path by seeding the activation state and
-  `chosen` security properties in the ADT; no Apple servers.
 - Current state: boots to the iOS home screen, Settings, Control Center; no Wi-Fi/BT/cellular/
   audio/camera/SEP; ~4–5 minute boot. It took a long engineering log and a team.
 
@@ -394,7 +392,7 @@ Port Tanuj's Pi 4 work:
   - use `apfs-fuse` to read the APFS volumes,
   - copy the system volume + dyld shared cache + cryptex contents into a case-sensitive
     journaled HFS+ image (adapt `ios-sweet/tools/mkiosroot.sh`),
-  - apply root tweaks: skip Setup, seed activation, remove/disable baseband, Wi-Fi, BT,
+  - apply root tweaks: remove/disable baseband, Wi-Fi, BT,
     audio, camera, HDMI CEC, IR, AirPlay daemons that cannot work.
 - Identity: extract `DeviceTree.j42dap.im4p` → ADT; copy the root and `/product` properties
   into the Pi ADT (HakiOS `xnuloader/mkidentity.py` is exactly this). Present

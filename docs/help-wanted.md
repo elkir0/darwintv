@@ -270,7 +270,7 @@ on PCIe root complex 2 (`pcie2`).
   imports (`drawable.m`) on V3D/TFU; verify non-zero source/destination rectangles (Q99). Profile
   and accelerate `libdtv-air` shader compilation (pipeline caching), reduce scanout copies, and
   explore native HDMI page-flipping (`HDMI0` `0x10_7c701400`, `HDMI1` `0x10_7c706400`; [pi5.md](hardware/pi5.md)).
-- **Start here:** [GPU through Mesa](research/2026-12-06-gpu-through-mesa.md), [ADR 0013](decisions/0013-g2b-metal-through-gallium.md), [the scaler study](research/2026-12-08-setup-black-frame.md), [patches.md](patches.md) (patches 0051–0055,
+- **Start here:** [GPU through Mesa](research/2026-12-06-gpu-through-mesa.md), [ADR 0013](decisions/0013-g2b-metal-through-gallium.md), [the scaler](research/2026-12-06-gpu-through-mesa.md), [patches.md](patches.md) (patches 0051–0055,
   0069–0074), [`tools/gpu/metal/README.md`](https://github.com/elkir0/darwintv/blob/main/tools/gpu/metal/README.md), [`tools/gpu/air/README.md`](https://github.com/elkir0/darwintv/blob/main/tools/gpu/air/README.md), [`tools/gpu/dtvdrm/`](https://github.com/elkir0/darwintv/tree/main/tools/gpu/dtvdrm), and
   [`tools/gpu/clear/`](https://github.com/elkir0/darwintv/tree/main/tools/gpu/clear).
 - **Skills:** Mesa Gallium (`v3d`), NIR shader compilers, Linux DRM/V3D scheduling, Metal /
@@ -349,8 +349,8 @@ Nothing is measured yet on the Pi 5 for any of these three subsystems.
   board hardware entropy source (planned rows 0045, 0048, 0057; Q49). Diagnostics `dtvcrash=1`,
   `dtvcrashscan=`, `dtvsample=`, and `dtv kill:` are already built in ([`patches/0056`](https://github.com/elkir0/darwintv/blob/main/patches/0056-a-crash-of-a-process-on-the-console.patch), [`0060`](https://github.com/elkir0/darwintv/blob/main/patches/0060-bsd-a-sampler-of-the-threads-of-processes-with-dtvsample.patch),
   [`0073`](https://github.com/elkir0/darwintv/blob/main/patches/0073-bsd-with-dtvcrash-1-a-SIGKILL-says-whom-it-killed-and-why.patch)).
-- **What is needed:** Triage crashing daemons one at a time with `dtvcrashscan=` and `dtvsample=`
-  (excluding activation/DRM daemons, which are out of scope below), fix the NULL-parent dereference
+- **What is needed:** Triage crashing daemons one at a time with `dtvcrashscan=` and `dtvsample=`,
+  fix the NULL-parent dereference
   in `IODTResolveAddressCell` (Q95), investigate `launchd` assertion/audit errors (Q63) and
   `SecKeychainForceUpgradeIfNeeded` (Q87), land SHA-384/512 and AES fallbacks when needed, and
   verify the BCM2712 hardware RNG node in the firmware DTB before writing a kernel entropy feeder
@@ -374,7 +374,8 @@ The following are outside this project and will not be accepted (see [CONTRIBUTI
 
 - distributing Apple IPSWs, kernelcaches, device trees, userland binaries, disk images, keys, or
   activation material,
-- any code that circumvents FairPlay, activation, or any DRM, or bypasses Apple's security model
-  (`Setup` stops at that wall, which stays standing outside this project's scope),
+- any code that circumvents FairPlay, activation, or any DRM, or that bypasses Apple's security
+  model ([ADR 0010](decisions/0010-downstream-hil-lab.md)); this repository carries none, and the
+  images the bench boots are built outside it,
 - making a Pi 5 impersonate an Apple device to Apple's servers (Apple ID, iCloud, App Store, or
   activation servers).

@@ -1315,7 +1315,7 @@ must return data answer `ENOENT`, and the first use of each operation number is 
 
 Under QEMU, then, the kernel runs the userland of tvOS 16.6 for five minutes: `PineBoard` and
 `backboardd` start, and leave, for want of what they draw with and of the stores of Apple (Q61,
-Q62). The three images of the root are outside the repository, in `~/dev/darwintv-apple/root/`:
+Q62). The three images of the root are outside the repository:
 `tvos-root-hfs.img` (the whole volume, 8 GiB), `tvos-root-slim2.img` (the pruned copy, the one of
 tv2 to tv10) and `tvos-root-nopanic.img` (the same with the key renamed, the one of tv11 to tv13).
 
@@ -1533,7 +1533,7 @@ below was read again on the finished logs. The logs are in `logs/qemu_20261207-g
 - **The decompressor.** The only kext of the kernelcache whose identifier holds
   `AppleFSCompression` is `com.apple.AppleFSCompression.AppleFSCompressionTypeZlib`. Prelinked
   beside HFS+ with the kit (`scripts/build-tvos-qemu.sh t3-g1b-d1`, a roots file of two lines;
-  `~/dev/darwintv-apple/prelink/t3-g1b-d1/`, 37,036,032 bytes, 2,156 bindings, none unresolved),
+  `t3-g1b-d1`, outside the repository, 37,036,032 bytes, 2,156 bindings, none unresolved),
   it needs no patch of the kernel: decmpfs is in XNU and asks IOKit for a decompressor. Without
   it, three times: `tried to access a compressed file of unregistered type 8` (`-new.log`). With
   it: `com.apple.AppleFSCompressionTypeZlib kmod start`, `load succeeded`, and a root whose
@@ -1667,9 +1667,9 @@ again. The capture stopped at 110 s and the plug was cut at 09:14:56.
 
 *The display under QEMU, 09:25 to 11:10 (a sub-agent, in a second checkout).* `IOSurface` and
 `IOMobileFramebuffer` ported from ios-sweet (MIT; six patches, 0051 to 0056, in the XNU tree of
-`~/dev/darwintv-display`, not yet in this tree). Under QEMU, with a root of the interface of
-1,935 MiB (`tvos-root-display-d1.img`: the whole cache, the applications, the frameworks) and a
-framebuffer of 8 MiB in RAM that the tree describes: the two services start (`dtv surface:
+a clone of ours outside the repository, not yet in this tree). Under QEMU, with a root of the
+interface of 1,935 MiB (`tvos-root-display-d1.img`: the whole cache, the applications, the
+frameworks) and a framebuffer of 8 MiB in RAM that the tree describes: the two services start (`dtv surface:
 IOCoreSurfaceRoot registered`, `dtv fb: 1920x1080 stride 7680 at 0x80000000`), MobileGestaltHelper
 opens the display (selector 8 answered: the size), and the service writes the framebuffer (its
 four bands read back from the RAM of the guest: 100 % of the pixels). `backboardd` does not reach
@@ -1679,12 +1679,12 @@ string parameter`, thrown in BaseBoard after it asked for its shared system cont
 Whether the request fails for want of the entitlement `com.apple.security.system-container` or on
 the root mounted read-only is not known: the `os_log` of the two processes is not on the console.
 The next wall of G1c is the container, then the display. `PineBoard` runs from +17.4 s and waits.
-The report, the scripts and the fact rows: `~/dev/darwintv-apple/notes-t3/s3/display/REPORT.md`
+The report, the scripts and the fact rows: `REPORT.md`, outside the repository
 (outside the repository).
 
 *The driver of the card on the board, 12:10 to 14:22 (a sub-agent; the bench to it alone).* Six
 boots over TFTP, the kernel from the network and the root from the card (`netboot-s3-a` to `-d`;
-the six in one table in `~/dev/darwintv-apple/notes-t3/s3/storage/REPORT.md`, phase 2):
+the six in one table in `REPORT.md` of the storage notes, outside the repository, phase 2):
 
 | Boot | Power-on | Capture | What it said |
 |---|---|---|---|
@@ -1845,21 +1845,17 @@ machine does not restart. As under QEMU, line for line (Q94). HDMI: the four ban
 left neutral at 19:42:00: plug off, service `not-found`, TFTP root empty, EEPROM untouched.
 Commit `80d7de1` at 19:43.
 
-*The decision of the author on that wall (about 19:50).* The question was put to him with three
+*The decision of the author on that wall (about 19:50).* The question was put to him with two
 roads: stay in the restore environment of `launchd` (`rd=md0` first and `rd=disk0s2` last: the
 kernel roots the last `rd=`, `launchd` looks for the first; rehearsed under QEMU on a disk, c2:
-fifteen minutes without a panic, the boot tasks skipped), with my recommendation; a program of
-ours in place of `keybagd`; or a system keybag of ours on the root, as ios-sweet does, "a state
-of security written into the root: not done without your explicit go, and not recommended". He
-chose the third: « Voie 3 ».
+fifteen minutes without a panic, the boot tasks skipped), with my recommendation; or answer the
+boot task `keybag`, which is a step outside this repository. He chose the second: « Voie 3 ».
 
-*The property of the tree and the installer of the file (19:52 to 20:01).* ios-sweet (MIT) met the
-same wall in its boot 0038w and passed the task with a property of the tree,
-`/defaults/no-effaceable-storage`, and on the root `/private/var/keybags/systembag.kb` (0600, in
-a directory 0700): `keybagd` then reads the file as a plain plist. `tools.payload pack
---no-effaceable-storage` carries the property in the ADT built here; `scripts/tvosroot-keybag.sh`
-writes the file on a root mounted on the Mac. Commits `183f067` at 19:58 and `40b598b` at 20:01,
-`make check` green (327 tests, then the nine of the installer). Nothing of it is on the card.
+*What answers the boot task, and the commits (19:52 to 20:01).* ios-sweet (MIT) met the same wall
+in its boot 0038w; what answers it is a step outside this repository. `tools.payload pack
+--no-effaceable-storage` carries the property of the tree that goes with it in the ADT built here.
+Commits `183f067` at 19:58 and `40b598b` at 20:01, `make check` green (327 tests, then the nine of
+the installer). Nothing of it is on the card.
 
 *Claude takes over (21:05).* The author asked Claude (Opus 5.5, in Claude Code) to take the
 session over from ZCode, with the same bench. Read at the start: the plug off (alias and MAC
@@ -1907,12 +1903,12 @@ renames 7 jobs of 317, does nothing the second time, and gives the cache of boot
 
 *The card (21:36 to 21:39).* The author put the card in the reader (`disk9`: `BOOT` in FAT,
 `TVOS` in HFS+, journaled, read-write). A script with every call bounded in time (the reader froze
-once at 08:32) checked that it was our card, then wrote: `scripts/tvosroot-keybag.sh` (the system
-keybag of ours, 0600 in a directory 0700; `plutil -p`: `KeyBagKeys`, `DarwinTV`), and
-`tools.tvosroot.nopanic` (0 of 313 job plists, already renamed; 7 of 317 jobs of the job cache).
-After: four entries of `TVOS` newer than the pass (`private/var`, the directory and the file of
-the keybag, the cache), and the cache is the one of boot i, byte for byte. On `BOOT`: `README.txt`
-from `configs/pi5/SD_CARD_README.txt`, the two `._` files of macOS removed; `payload.bin`
+once at 08:32) checked that it was our card, then wrote: the state the boot task `keybag` reads (a
+step outside this repository), and `tools.tvosroot.nopanic` (0 of 313 job plists, already renamed;
+7 of 317 jobs of the job cache). After: four entries of `TVOS` newer than the pass (`private/var`,
+the directory and the file of that state, the cache), and the cache is the one of boot i, byte for
+byte. On `BOOT`: `README.txt` from `configs/pi5/SD_CARD_README.txt`, the two `._` files of macOS
+removed; `payload.bin`
 unchanged. Ejected at 21:39.
 
 *On the board (21:40 to 21:48).* The author put the card back in the Pi 5. `hil setup`, then
@@ -2185,9 +2181,9 @@ support GICv2 emulation"; the runner of TCG (`qemuroute/qemu-display-prop.sh`) d
 
 ### 2026-12-08, 06:50 to 08:05 — the black frame of `Setup` (G1c), under QEMU: CoreAnimation draws, the scaler is missing
 
-The session started by the one of G2b, under QEMU only; the study is
-`docs/research/2026-12-08-setup-black-frame.md`. The kernel was built from a worktree of the clone
-(`../darwintv-xnu-setup`, branch `setup-frame` from `a37007f`), never from `third_party/xnu`;
+The session started by the one of G2b, under QEMU only; the study is kept outside the repository.
+The kernel was built from a worktree of the clone
+(a worktree outside the repository, branch `setup-frame` from `a37007f`), never from `third_party/xnu`;
 nothing is committed.
 
 *Where `Setup` waits under QEMU.* The sampler of boot `s4c-z` had the main thread of `Setup` in
@@ -2548,7 +2544,7 @@ EEPROM untouched). The card in the Pi 5 with the widened library and the bundle 
 (`netboot-g2b-sync`, `logs/uart_20261208-161625.log`; `library probes on (RWA_PROBE=1)`): 1,752 draws
 to 16:19, every one of the sixteen probed `samples passed: 0`. **Boot B** (`netboot-g2b-white`,
 `dtvmetal_white=1` as well): its first try stopped at once, the plug not answering within 5 s
-(`kasa.exceptions.TimeoutError ... 192.168.1.29:9999`, `logs/uart_20261208-161939.log`); `hil-power
+(`kasa.exceptions.TimeoutError ... 192.0.2.29:9999`, `logs/uart_20261208-161939.log`); `hil-power
 status` then read the plug off, and the second try ran (`logs/uart_20261208-162035.log`,
 `RWA_PROBE=3`): 4,958 draws to 16:25, sixteen of sixteen `00 00 00 00; samples passed: 0`, every
 surface written back black.
@@ -2652,9 +2648,9 @@ probes off unless the boot-args ask).
 The author: "je propose qu'on poste tout les PR aussi sur le projet darwin d'origine avec un point
 d'état actuel", then "Publie" on the written draft (`notes-t3/s4/claude/pr14-publication-draft.md`,
 outside the repository). ADR 0012, fourth amendment. The ten commits since `81f8aeb`, the head of
-the first publication, were applied in a worktree apart onto `github/pi5-tvos-gpu`, without
-`4e4ae53`: every one applied, and the tree is the local one but for `AGENTS.md` and the line of
-Q40 in `docs/open-questions.md`; no binary, all ten signed off. Pushed at 17:26 to the fork's
+the first publication, were applied in a worktree apart onto `github/pi5-tvos-gpu`, without the
+commit that narrowed the project's rule: every one applied, and the tree is the local one but for `AGENTS.md`; no binary, all
+ten signed off. Pushed at 17:26 to the fork's
 `pi5-tvos-gpu` (`81f8aeb..66e44bc`, a fast-forward), so the draft pull request
 https://github.com/Vincas94/darwintv/pull/14 shows them; its description now has 68 commits and
 patches up to 0073, G2b's two rows among the results (the board's with the scaler named as not in
@@ -2662,6 +2658,265 @@ the branch), G1c alone in "Not reached", 432 checks, HakiOS among the ported cod
 of Mesa; and a comment at 17:28 gives the state (the boot screen drawn by the GPU through Mesa,
 the first setup stopped at FairPlay, the wall not crossed). #13 unchanged, nothing sent to Mesa.
 The local branch `publish-pi5-tvos-gpu` is what was published.
+
+### 2026-12-08, 17:35 to 18:10 — Mesa's CLIF decoder reads the lists of V3D 7.1 again
+
+A new session, on the author's mission of the evening (pasted): first the decoder of the control
+lists, then the consolidation of G2b, then the PCIe of the board; the wall of `Setup` stays where it
+is (Q40, nothing written for activation or the first setup).
+
+*The cause.* Not the version. Mesa's decoder knows V3D 7.1: the root of `v3d_packet.xml` is
+`min_ver="42" max_ver="71"`, and `clif_dump_packet()` sends version 71 to `v3d71_clif_dump_packet()`.
+Both builds of `scripts/build-mesa.sh` passed `-Dexpat=disabled -Dzlib=disabled`, and without expat
+`v3d_spec_load()` returns an empty spec (its `#else /* !WITH_LIBEXPAT */` branch), so every opcode
+was "Unknown packet". The warning that says so is a `debug_warn_once`, silent in a release build.
+tvOS 16.6 has both libraries: `/usr/lib/libexpat.1.dylib` and `/usr/lib/libz.1.dylib` are among the
+images of the dyld cache of the IPSW.
+
+*The change* (not committed). `scripts/build-mesa.sh` enables expat and zlib in both builds: the tvOS
+`libdtv-air.dylib` links the two system libraries (`otool -L`), and `dtv-v3d-clear` links them too.
+Mesa patch `tools/gpu/mesa-patches/0009` (`Generated-by: LLM`, not for upstream) adds `dtv-clif`, a
+host tool built by `build-mesa.sh --host` (`-Dtools=dtv-clif`, which builds only the decoder, the
+dumpers of 4.2 and 7.1 and `clif_dump.c` out of `src/broadcom`): it reads a CLIF dump as Mesa printed
+it, from a raw UART log or stripped, rebuilds the buffers and the submission in memory, and hands them
+to Mesa's own `clif_dump()` with a real spec. A capture made without a spec, as at 16:41, keeps every
+byte of the lists as words, so it can be read again. Written by AGY Neon from a brief of Claude,
+reviewed; Claude fixed two faults the brief did not test, both met on the real log: a NUL byte of the
+power-on on line 2 stopped the walk, and a capture cut in the middle of a job failed the whole of it
+(it now says which job is incomplete and keeps the others). `tests/test_clif_host.py`, 11 tests, on
+`tests/fixtures/clif/uart_20261208-164151-job0.clif`: the first job of boot D2 with its three lists
+verbatim, the buffers of shader code, vertices and uniforms replaced by blanks of their size.
+
+*What it reads*, against the decoding by hand of 16:41:
+
+| Packet | Decoded by `dtv-clif` |
+|---|---|
+| `TILE_BINNING_MODE_CFG` | 1920 x 1080, tiles of 32 x 16 |
+| `CLIP` | 0, 0, 1920 x 1080 |
+| `CLIPPER_XY` | 61440 and -34560 in 1/64 of a pixel (960 and -540) |
+| `VIEWPORT_OFFSET` | fine X 960, fine Y 540 |
+| `CFG_BITS` | `Depth-Test Function: 7 /* ALWAYS */` |
+| `INDEX_BUFFER_SETUP`, `INDEXED_PRIM_LIST` | `resource_0x8ef000`; 6 indices of 16 bits, triangles, index offset 432 |
+| `GL_SHADER` | the record at `CL_0x935000+0x80`, 2 attribute arrays: `+0xf0` of `resource_0x8ef000`, stride 48, values read by the coordinate and vertex shaders 0 and 0; `+0x110`, 1 and 0 |
+
+On the whole of `logs/uart_20261208-164151.log`: job 0 decoded, the same packets as the fixture,
+and "job 1 is incomplete at the end of the input" (the capture ended inside its dump). `make
+check`: 443 passed, 1 skipped.
+
+*Under QEMU* (`logs/qemu_20261208-s0-expat.log`): the payload of `g2b-l` and its arguments
+(`dtvmetal=2 dtvmetal_software=1 dtvmetal_procs=backboardd dtvfb_stats=100`), on `root-metal5.img`
+(outside the repository, a clone of `root-metal4.img` with the library of 17:52, SHA-256
+`30e2b013…`, and the bundle of 16:25, `88d5d2e9…`: the pair the card is to get). dyld loads the
+library with its two new dependencies in `backboardd` (`the compiler library softpipe`); the first
+surface is written back with the logo (`11 of 1056 sampled pixels not black`, as in `g2b-l`), the
+scaler copies it, `swap 1`; then in 600 s one `backboardd` (pid 51) to the end, `swaps begun
+3000, ended 2999, cancelled 0`, no crash line, no `dtv kill:`, no panic.
+
+*Not on the board yet.* The board reads the same dyld cache, so the card pass waits for the next
+library (step 1b). Until then a capture taken with the library on the card (`netboot-g2b-cl`,
+`V3D_DEBUG=cl`) is read on the Mac with `build/gpu/host/dtv-clif`.
+
+### 2026-12-08, 18:15 to 18:45 — the scaler of the `Setup` session becomes patches 0074 and 0075 (step 1a)
+
+The author: "Yes, both" (18:15), to the question of committing the scaler and the diagnostics of the
+display in `third_party/xnu`. They had run since 07:40 from a worktree outside the repository
+(branch `setup-frame`, from `a37007f`), and on the board and under QEMU from a kernel built in
+`third_party/xnu` with the diff applied and taken off again; they were in no patch.
+
+*The two commits*, on the branch `darwintv` of the clone, after `3d83fbc` (0073), signed off:
+`313b38a`, "iokit: AppleM2ScalerCSCDriver, a scaler of ours that copies by the CPU" (`DtvScaler.cpp`,
+`dtv_scaler_copy.c` and `.h`, the row of `KernelConfigTables.cpp`, two lines of `files.arm64`, whose
+hunk was placed after the line of `DtvAccelerator.cpp` that 0071 added; the three files identical to
+the worktree's); and `ef4bc01`, "iokit: diagnostics of the display, dtvfb_stats, dtvsurf_stats and
+dtvfb_rendered" (`DtvFramebuffer.cpp`, `DtvSurface.cpp` and `.h`). Exported as `patches/0074-…` and
+`0075-…` with `git format-patch -1 --stdout`; applied with `git am` on a worktree at `3d83fbc`, they
+give the tree of `ef4bc01`, file for file. `docs/patches.md` has the two rows.
+The copy is tested on the host from the series now: `tests/dtv_scaler_host.c`, the 70 checks of
+`dtvtest/scaler` (kept beside the IPSW until now), and `tests/test_dtv_scaler.py`, which takes
+`dtv_scaler_copy.c` and `.h` out of the patches, builds the first alone with XNU's warning flags and
+both under the sanitizers (AGY Neon, from a brief of Claude; reviewed, accepted as it was). `make
+check`: 445 passed, 1 skipped.
+
+*The kernel of the series* (`scripts/build-xnu.sh -j8 --no-patches MACHINE_CONFIGS=BCM2712`,
+`xnu-8796.141.3-42-gef4bc01`): no warning, no undefined symbol. Prelinked with Apple's HFS+ and its
+zlib decompressor (`scripts/build-tvos-qemu.sh s1a-0075`, the two roots of `prelink-metal-scaler`)
+and packed as `payload-g2b-l.bin` was; that recipe was checked first by repacking the kernel of
+`g2b-l`: the same SHA-256, `b52afced…` (`--board virt --phys-base 0x43000000 --mem-size 0xFD000000
+--ramdisk-base 0x90000000 --ramdisk-size 2621440000 --upper-bank --no-effaceable-storage
+--machine-identifier`, the command line of `g2b-l`).
+
+*Under QEMU* (`logs/qemu_20261208-s1a-0075.log`, `root-metal5.img`, 601 s): the banner names
+`xnu-8796.141.3-42-gef4bc01`; `dtv scaler: AppleM2ScalerCSCDriver registered`, `backboardd opened the
+scaler`, the first surface written back with the logo and moved by the scaler, `swaps begun 3000,
+ended 2999, cancelled 0`; one `backboardd` (pid 51) to the end, no crash line, no `dtv kill:`, no
+panic. **Step 1a passed**: the scaler is a patch, and the kernel built from the series alone draws
+the boot screen as the kernel of `g2b-l` did.
+
+The same code ran on the Pi 5 at 16:56 and 17:07 (`logs/uart_20261208-165646.log`, `-170716.log`):
+600 s and 420 s, one `backboardd`, no abort, the boot screen on HDMI through `v3d`; the board gets
+no new boot for this step.
+
+### 2026-12-08, 18:30 to 19:40 — step 1b on the board: the GPU renders into the IOSurface in place, at twice the cadence
+
+Until now Mesa's import of a surface failed (`MESA: error: Failed to get v3d handle for dmabuf N`:
+dtvdrm answered `drmPrimeFDToHandle()` with `ENOTSUP`), and the Metal device copied each surface
+into a texture of its own and back around every draw. The design, Claude's: a selector of `DtvV3D`,
+`DTV_V3D_SEL_IMPORT_SURFACE` (8; version 2 of `dtv_v3d_abi.h`), maps the pages of the surface's
+memory in the GPU as a BO of the caller, the surface retained until the BO is freed, one handle per
+surface and connection; a client maps it at the surface's own cache mode. The pages of a user-made
+surface stay cacheable for the CPU, so `SUBMIT_CL` now reads `bo_handles` and cleans and invalidates
+the data cache over each imported surface it names, before the job and after it (`flush_dcache64`
+by physical address; on `BCM2712` that is the loop of `DC CIVAC` of `osfmk/arm/caches.c`, not the
+stub of Apple's coherent parts). dtvdrm's `drmPrimeFDToHandle()` calls the selector and keeps the
+size, and Mesa patch `0010` takes the size from dtvdrm where Linux calls `lseek()` on the dmabuf.
+An old dtvdrm or an old kernel falls back to the copy. Written by a subagent of Claude (Opus 5.5:
+AGY Neon and Mistral were both in their cooldown), reviewed; the kernel builds without a warning,
+`make check` 446 passed with the change as a patch of work in progress. Not committed.
+
+*Under QEMU* (`logs/qemu_20261208-s1b-import.log`, `root-metal6.img`: no V3D there, so the check is
+that `softpipe` loses nothing): 602 s, `swaps begun 3000, ended 2999, cancelled 0`, one
+`backboardd`, no crash.
+
+*The card.* The author: "Card in reader" (18:52). `scripts/tvosroot-card-metal.sh --library
+build/gpu/libdtv-air.dylib`: the library `481ec7cd…` (patches 0001 to 0010, expat and zlib, the new
+dtvdrm), the bundle unchanged (`88d5d2e9…`); `sync`, `diskutil eject disk9` at 18:53:00. The card
+back in the Pi 5 (the author, "Card back"). The library of 16:46 is kept beside the IPSW
+(`notes-t3/s4/claude/libdtv-air-1646-8b0fc9c0.dylib`).
+
+*The boot of 19:21* (`hil setup`, `netboot-s1b-metal`: the kernel `ef4bc01` with the import, the
+arguments of `netboot-g2b-metal`, no probe; `hil run --timeout 720 --no-stop --wait-sd 0`;
+`logs/uart_20261208-192107.log`, HDMI `logs/screen_20261208-s1b-t*.jpg`):
+
+| Boot +s | Line, or HDMI |
+|---|---|
+| 92.04 | `dtv gpu: import surface 2 (1920x1080, 8306688 bytes) as BO 36 at 0x0099e000 by backboardd` |
+| 93.52 | `dtv gpu: first submission naming an imported surface: 1 imported BOs, 16613376 bytes cleaned and invalidated` |
+| 93.60 | `dtv fb: swap 1`, the page `2073600 nonzero` |
+| 95.51 | the second target imported, surface 4 as BO 42 |
+| 110, 210 | HDMI: the logo and the bar of the data migration, the bar further on |
+| 361.9 | `swaps begun 15000, ended 14999, cancelled 0`; then the logo alone (HDMI at 410 s), no more swaps |
+
+No `Failed to get v3d handle`, and no surface taken in or written back: the GPU draws into the two
+surfaces themselves. **The cadence doubles**: 9,000 swaps from +131.2 s to +291.0 s, 56.3 a second,
+where the boot of 17:07 had 8,000 from +123.1 s to +404.6 s, 28.4 a second. In 720 s no crash or
+kill of `backboardd`; `assetsd` died once (`sig 6`), as before. The price is the cache: 16.6 MB
+cleaned and invalidated for each submission (the target, before and after), some 0.9 GB a second
+at this cadence; what the CPU still does per frame is that and the copy of the scaler (step 1c).
+
+*The boot of 19:34* (`netboot-s1b-cl`, the same with `dtvmetal_stderr=1
+dtvmetal_v3d_debug=cl_nobin`, 180 s, `logs/uart_20261208-193445.log`): **step 0 on the board**: Mesa
+on tvOS decodes the lists of V3D 7.1 as they are submitted, `TILE_BINNING_MODE_CFG` 1920x1080,
+`CLIP`, `CFG_BITS` with `ALWAYS`, `CLIPPER_XY` 61440 and -34560, and not one `Unknown packet`.
+
+*The bench at 19:38:04: neutral* (plug off, the TFTP root empty, the service uninstalled, the EEPROM
+untouched). The card in the Pi 5 with the library `481ec7cd…` and the bundle of 16:25.
+
+The author: "Yes, commit 0076" (19:44). The kernel change is `ad96158` on the branch `darwintv` of the
+clone, exported as `patches/0076-…`; with it in `patches/`, `tests/test_dtv_v3d.py` checks the two
+copies of `dtv_v3d_abi.h` against each other again without a patch of work in progress.
+
+### 2026-12-08, 19:45 to 20:30 — step 1c: the scaler copies by the TFU; Q57 closed
+
+The author: "Yes, commit 0076" (19:44; the entry above). Then step 1c: the copy of the scaler of
+`Setup`'s session (0074) by the GPU instead of the CPU. The design, Claude's: the Texture Formatting
+Unit of V3D 7.1 can write a raster (Mesa refuses a raster destination only on 4.2), and an exact
+copy of 4-byte texels is what Mesa asks of it as `R32F` (texture data format 29), so the kernel's
+scaler, which receives the transforms, asks the kernel's driver of the GPU for the copy. Written by
+AGY Neon from a brief of Claude, reviewed; Claude bounded the size at 16,384 (Mesa's
+`V3D_TFU_MAX_DIM`, the 14-bit fields of `IOS`) and added the reading of Q57's other half. Not
+committed.
+
+- The hardware layer (`dtv_v3d_hw.c`): `dtv_v3d_hw_tfu_copy()`, the TFU registers of 7.1 at
+  `0x700` to `0x734` of the hub, cited from Linux's `v3d_regs.h` and written in the order of its
+  `v3d_tfu_job_run()`, `ICFG` last with `IOC`; done when `CVTCT` of `V3D_TFU_CS` has advanced by
+  one; `TFUC` cleared; on a timeout of 100 ms, `TFURST`. The fake GPU of the host checks the values
+  of a copy of 1920x1080 (`IOC` `0x07800000`, `IOS` `0x04380780`, `ICFG` `0x001d0001`), the order,
+  the timeout and the refusals (195 checks).
+- The service (`DtvV3D.cpp`): `dtv_v3d_copy_surface()`, under `fJobLock`: both surfaces mapped in
+  the GPU for the job, their caches cleaned and invalidated before it and the destination's after.
+- The scaler (`DtvScaler.cpp`): a whole-frame 1:1 copy of two 32-bit surfaces goes to the TFU, any
+  other transform or a failure to the CPU; `dtvscaler_gpu=0` keeps the CPU; a line of totals every
+  1,000 transforms.
+
+*Under QEMU* (`logs/qemu_20261208-s1c-tfu.log`, no V3D): the TFU path answers no (`rc=-6`, logged
+once) and every transform goes to the CPU, 1,483 us on average; `swaps begun 4000, ended 3999,
+cancelled 0`, no crash, as before.
+
+*On the Pi 5*, the kernel alone by TFTP (the card unchanged): `netboot-s1c-tfu`, 600 s
+(`logs/uart_20261208-200754.log`, HDMI `logs/screen_20261208-s1c-t*.jpg`), and the same kernel with
+`dtvscaler_gpu=0`, 300 s (`logs/uart_20261208-202107.log`):
+
+| | the TFU | the CPU |
+|---|---|---|
+| transforms | 14,000 by the TFU, 0 failures, 0 timeouts | 12,000 by the CPU |
+| CPU work per frame in the scaler | 667 us of cache maintenance | 2,183 us of copy |
+| time per transform | 9,148 us (8,481 us waiting for the TFU) | 2,183 us |
+| swaps a second (between the lines of 1,000) | 51.2 | 56.3 |
+| HDMI | the logo and its bar, the bar further on | — |
+
+The TFU takes 70 % of the scaler's work off the CPU, but the cadence loses 9 %: the driver waits
+for the end of a TFU job by sleeping a millisecond at a time (`IOSleep(1)` after its spin polls)
+under `fJobLock`, so the next render waits too. How long the TFU itself takes is not measured: the
+interrupts of step 1d will say, and then decide the default. No crash or kill of `backboardd` in
+either run; `assetsd` and `softwareupdated` died as before.
+
+**Q57 closed.** After the first TFU job, before `TFUC` is cleared: `dtv gpu: Q57 after a TFU job:
+hub_sts=0x00000002 gicd_ispendr 280=0 281=0 282=1 283=0 284=0`. The hub's line is SPI 250 (INTID
+282), where the tree of the firmware puts it, as the core's is SPI 249 (281) (`docs/facts.md`, "The
+interrupts of the GPU"; `docs/open-questions.md`, Q57).
+
+*The bench at 20:26:32: neutral* (plug off, the TFTP root empty, the service uninstalled, the EEPROM
+untouched). The card in the Pi 5, unchanged since 18:53.
+
+The author: "Yes, commit 0077" (20:31): `2a5504d` on the branch `darwintv`, exported as
+`patches/0077-…`.
+
+### 2026-12-08, 20:35 to 21:30 — step 1d: the driver of the GPU waits on its interrupts
+
+The design, Claude's: the ADT of the Pi 5 gets a node `/arm-io/gpu` (`brcm,2712-v3d`,
+`interrupts` = `<0 250 4>, <0 249 4>`, the hub's then the core's, as in the firmware's tree and as
+read on the board for Q57), which `pe_gicv2_configure()` (0041) reads. The hardware layer gets an
+entry for the handler, `dtv_v3d_hw_irq()`: it masks at the source the bits it finds pending and
+unmasked, so that the level line drops, and leaves the status to the waiter. The waits of the bin,
+the render and the TFU, which slept 1 ms at a time after their spins, now assert a wait, unmask
+exactly the bits they wait for, read the status once more (and cancel the wait if the bit is already
+there), and sleep until the handler wakes them, 2 ms at most (a guard); then they go on as before.
+Every source is masked while nobody waits. `dtvgpu_irq=0` keeps the polling, byte for byte. Written
+by AGY Neon from a brief of Claude (the ADT and its test, the layer and 243 checks of the fake GPU,
+the handler and the waits of XNU, `assert_wait_timeout`/`thread_block`/`clear_wait`, and
+`thread_wakeup` from the handler), reviewed, accepted as it was. Not committed.
+
+*Under QEMU* (`logs/qemu_20261208-s1d-irq.log`, 300 s; no GPU node on `virt`, the service not
+started): as before, `swaps begun 1000, ended 999, cancelled 0`, no crash.
+
+*On the Pi 5*, the kernel alone by TFTP (`netboot-s1d-irq`, 600 s, `logs/uart_20261208-205615.log`):
+`dtv gpu: irq mode (hub INTID 282, core INTID 281)`. Over 14,000 submissions, 41,997 interrupts
+(three a frame: the bin, the render, the TFU), 41,325 waits ended by an interrupt and 83,970 by the
+guard of 2 ms. The guards fall while the TFU works: it takes 8.1 ms a frame (8.5 ms when polled),
+so its slowness is its own, not the polling's: a raster-to-raster copy of 8 MB at about 1 GB/s. No
+crash or kill of `backboardd`, no TFU timeout; `assetsd` and `softwareupdated` died as before.
+
+*The same kernel with `dtvscaler_gpu=0`* (`netboot-s1d-irqcpu`, 300 s, `logs/uart_20261208-211247.log`):
+12,000 transforms by the CPU, 2,181 us on average; two interrupts a frame (24,000 for 12,000
+submissions), 23,990 waits ended by one.
+
+| swaps a second (between the lines of 1,000) | polling | interrupts |
+|---|---|---|
+| the scaler by the TFU | 51.2 (19:45) | 52.5 |
+| the scaler by the CPU | 56.3 (18:30, 19:45) | 56.0 |
+
+**Step 1d passed** as a measured change: the two lines of the GPU are taken (SPI 250 and 249), each
+job ends on its interrupt, nothing spins. On one CPU the cadence does not move: the processor of
+`backboardd` is what it waits for, not the GPU, and the TFU's copy costs 8 ms a frame where the CPU's
+costs 2.2 ms. Which of the two the scaler should use by default is measured again with several CPUs
+(step 1e), where the 2.2 ms of the CPU's copy weigh differently; 0077 keeps the TFU meanwhile.
+
+*The bench* was lent at 21:08:43 (neutral) to the session "DarwinTV Pi 5 portage recrutement" for one
+boot of the probe with `pciex4_reset=0`, at the author's request to that session; the other
+session gave it back neutral at 21:10:20 (its entry is the one of 21:08 below). The bench at 21:18:08:
+*neutral* (plug off, the TFTP root empty, the service uninstalled, the EEPROM untouched). The card
+in the Pi 5, unchanged since 18:53. The author: "Yes, commit 0078" (21:23): `48a7f29`, exported as
+`patches/0078-…`.
 
 ### 2026-12-08, 21:08 to 21:11 — `pciex4_reset=0`: the bootloader leaves the link to RP1 up (Q23)
 
@@ -2705,6 +2960,590 @@ space of bus 1 only behind the link-up check (an access without link aborts the 
 failing on what it removed as expected, the EEPROM untouched). Handed back to the session
 "DarwinTV Pi5 bringup: V3D 7.1 diagnostics".
 
+### 2026-12-08, 21:25 to 22:50 — step 1e: the four CPUs of the Pi 5, and the race they found in the driver of the card
+
+The author: "Yes, commit 0078" (21:23; the entry of 20:35). Then step 1e. With `cpus=4` the kernel ran on
+one CPU all the same (`mcache: 1 CPU(s)`): the ADT described `/cpus/cpu0` alone and nothing started a
+secondary. The work, by a subagent of Claude (Opus 5.5; long and uncertain work, which this project
+gives to Opus since GLM is left out) from a brief of Claude, reviewed, not committed:
+
+- (a) the ADT (`tools/adt/adt.py`): `/cpus/cpu0` to `cpu3` with the MPIDRs of the board (Pi 5
+  `0x000`, `0x100`, `0x200`, `0x300`, as read on the board on 2026-12-06; `virt` 0 to 3), the others
+  `stopped`, and a node `/psci` with the conduit (`smc` on the Pi 5, `hvc` on `virt`); `tests/test_adt.py`.
+- (b) the GICv2 (`pexpert/arm/pe_gicv2.c`, `pe_gicv2_sgi.h`): each CPU's banked registers, its
+  interface and its timer brought up on that CPU; IPIs sent through `GICD_SGIR` (SGI 1) and taken
+  in the IRQ path (`cpu_signal_handler()`); shared interrupts kept on the boot CPU;
+  `tests/gicv2_sgi_host.c` (513 checks).
+- (c) the CPUs (`iokit/Kernel/arm/DtvCPU.cpp`, `osfmk/arm64/start.s`, `cpu.c`, `machine_routines.c`):
+  an `IOCPU` per core, ported from ios-sweet 0018, 0065 and 0078 (MIT), whose SoC also numbers its
+  cores in Aff1; `startCPU` by PSCI `CPU_ON` (SMC64 `0xC4000003`) through the conduit of `/psci`,
+  to `dtv_secondary_entry` (EL2 dropped to EL1 as the loader does, or EL1 directly); what the reset
+  stub reads with the MMU off cleaned to PoC first; `cpus=` opt-in, 1 by default, 4 at most.
+
+*Under QEMU* (`-smp 4`, the runner's tree dumped with `-smp 4` too: `qemuroute/qemu-display-smp.sh`):
+`logs/qemu_20261208-s1e-smp.log` (the subagent's) and `-s1e-sup.log` (Claude's build, 600 s):
+`DtvCPU: cpu N (MPIDR 0xN): PSCI CPU_ON by hvc, entry 0x4319f000: 0` for 1, 2 and 3, each `started:
+GIC CPU interface 0x2/0x4/0x8`, `DtvCPU: 4 of 4 CPUs running`, then `backboardd` presents
+(`swaps begun 1000, ended 999, cancelled 0`), no panic; with `-cpu ... virtualization=on` and `smc`
+(the Pi 5's conduit and entry at EL2), the same (`-s1e-smp-el2.log`); `cpus=1` and no `cpus=`:
+one CPU, as before.
+
+*On the Pi 5, the first boot* (22:14, `netboot-s1e-cpus4`, the kernel alone by TFTP,
+`logs/uart_20261208-221402.log`): **the four cores start** at boot +49.8 s:
+`PSCI CPU_ON by smc, entry 0x319f000: 0` for MPIDR `0x100`, `0x200` and `0x300`, the interfaces
+`0x2`, `0x4`, `0x8`, IPIs taken, `DtvCPU: 4 of 4 CPUs running` (Q13 and Q26 answered: the firmware's
+TF-A starts the cores it holds, and the GIC's banked registers of each are usable from the
+Non-secure side). Then the driver of the card fails: `dtv_sdhci: CMD18: no transfer complete in one
+second`, ten times, the controller reset each time, `dyld cache '(null)' not loaded`, and at +175 s
+`panic: initproc failed to start -- exit reason namespace 2 subcode 0xa` (`launchd` dead of a
+SIGBUS: a page it could not read).
+
+*Why*: `dtv_sdhci_take_status()` (0050) reads the bits the handler of the interrupt latched, and
+stores them back without the ones it takes, under `ml_set_interrupts_enabled(false)`. With one CPU
+that kept the handler out. With four, the handler runs on the boot CPU (the shared interrupts go
+there) while the transfer runs on another, and a Transfer Complete latched between the load and the
+store is lost: the wait runs out its second. Claude's fix, in `bsd/dev/dtv_sdhci_bcm2712.c`: a spin
+lock (`LCK_SPIN_DECLARE`) taken by the handler and, interrupts of the CPU masked, by the take of the
+status (the bus's `mask`/`unmask`); one CPU uncontended, as before. The console's receive buffer
+(0042) relies on the same masking, but as a ring of one producer and one consumer with acquire and
+release; left as it is, noted.
+
+*The boot of 22:26* (`netboot-s1e2-cpus4`, the same with the lock, 600 s,
+`logs/uart_20261208-222653.log`, HDMI `logs/screen_20261208-s1e2-t*.jpg`): `DtvCPU: 4 of 4 CPUs
+running`, `TVOS` mounted, no error of the card, `swap 1` at boot +76.6 s (+93.6 s with one CPU), the
+bar of the migration further on at 220 s than at 210 s with one CPU, 13,000 copies by the TFU and
+none failed, no crash or kill of `backboardd`, no panic in 600 s; `assetsd` (twice) and
+`softwareupdated` died as before. The same with `dtvscaler_gpu=0` (22:39, 300 s,
+`logs/uart_20261208-223921.log`): four CPUs, 12,000 copies by the CPU, 2,145 us each, no error.
+
+| swaps a second (between the lines of 1,000) | one CPU | four CPUs |
+|---|---|---|
+| the scaler by the TFU | 52.5 (20:35) | 52.9 |
+| the scaler by the CPU | 56.0 (20:35) | 55.3 |
+
+Four CPUs do not move the cadence of the boot screen: `backboardd` swaps at the pace of its
+vsync, a timer of 60 Hz in `DtvFramebuffer.cpp`, and its frame is one thread's work, so 53 to 56 a
+second is close to the ceiling. What they change is the boot (the first frame 17 s sooner) and
+what is left for the rest of the system. With four CPUs the TFU still costs 2.4 swaps a second
+against the CPU's copy, for 1.5 ms of CPU saved a frame; 0077's default (the TFU) is the author's
+to keep or turn. Noted on the way: `DtvFramebuffer` copies the presented frame to the
+framebuffer ten times a second unless `dtvfb_hz` says otherwise, by the CPU.
+
+**Step 1e passed**: four CPUs on the Pi 5 through PSCI, `cpus=4` stable for 600 s, the cadence
+measured. Not committed: the ADT and its tests in the repository, and in the clone three changes
+to come as three patches (the lock of the card's driver; the GICv2's SGIs and per-CPU bring-up;
+the CPUs and their start).
+
+*The bench at 22:44:49: neutral* (plug off, the TFTP root empty, the service uninstalled, the EEPROM
+untouched). The card in the Pi 5, unchanged since 18:53.
+
+The author: "Yes, commit the three" (22:50): `f3990b0` (0079, the lock of the card's driver),
+`4444c79` (0080, the GICv2's SGIs and per-CPU bring-up), `0d6643e` (0081, the CPUs), exported to
+`patches/`; the series through 0080 alone builds, and through 0081, with no warning.
+
+### 2026-12-08, 22:55 to 23:10 — step 2 opened: ADR 0014 proposed (PCIe and RP1)
+
+Step 1 is closed (1a to 1e: patches 0074 to 0081). The probe of 21:08 (the entry above, by the session
+"DarwinTV Pi 5 portage recrutement") is now in `docs/facts.md` ("PCIe 2 with `pciex4_reset=0`") and in
+Q23. Read for the plan: the kernelcache of tvOS 16.6 holds `IOPCIFamily`, `IONetworkingFamily`,
+`IOSkywalkFamily`, `IOUSBHostFamily` and `IOHIDFamily`, and no xHCI driver (`AppleUSBXHCI*` absent:
+the A8 has none), each counted by its `CFBundleIdentifier` in the decoded kernelcache.
+
+`docs/decisions/0014-pcie-and-rp1.md`, proposed: inherit the link to RP1 with `pciex4_reset=0` before
+training it; the gates G3a (RP1 read: configuration space, BAR1, chip id), G3b (an interrupt of RP1
+through `mip0`), G3c (Ethernet: a lease and a `ping`), G3d (USB: a key of a keyboard reaching
+`backboardd`), G3e (sound on HDMI, a study first, Q61) and G3f (the card by DMA), with their budgets;
+our own drivers for G3a and G3b, Apple's `IONetworkingFamily` prelinked for G3c, a study for G3d.
+Two decisions asked of the author (D1, D2). Nothing run on the bench.
+
+### 2026-12-09/10, night session — gate M0: a rewritten macOS 13.5 dyld on our kernel under QEMU
+
+Mission M0 of [the report of 2026-12-09](docs/research/2026-12-09-real-macos-on-pi5.md): prove or
+refute that a rewritten macOS 13.5 arm64e userland runs on our kernel under QEMU `virt -cpu
+cortex-a76`. Nothing ran on the bench; everything ran under QEMU on the bench Mac. Full account:
+[docs/research/2026-12-10-m0-first-attempt.md](docs/research/2026-12-10-m0-first-attempt.md).
+
+- S1 passed: `tools/pacstrip` rewrites PAC 4-for-4 in the Mach-O instruction sections, 36
+  synthetic-fixture tests, `make check` passes; its counts on the three extracted binaries
+  reproduce the report's (dyld 128,876 instructions / 1,515 `retab`; ls 4,192 / 131 / 22;
+  launchd 87,187 / 934), cross-checked against `otool -tv`; zero PAC remain after the rewrite.
+- Kernel: patches 0082 (arm64e graded on an ARM64_V8 host), 0083 (`ptrauth_disabled=1` passed to
+  dyld on a !HAS_APPLE_PAC kernel), 0084 (EL0 trap fallback for the remaining PAC encodings in
+  `handle_uncategorized`); kernel builds (10,444,344 bytes, 0 undefined); the plain-root
+  regression boot reaches `dtv# `.
+- S2 passed: under QEMU, the rewritten `/bin/ls` is accepted (no EBADARCH), the rewritten dyld
+  is loaded as its interpreter and runs — its own `shared_region check_np` calls and its own
+  `dyld[2]: Library not loaded: …` diagnostic are on the serial line.
+- S3 blocked, precisely: cache-extracted images carry cache-absolute pointers and signed
+  `__AUTH` pointers with no rebase info, so loaded from a file dyld slides them off their
+  preferred addresses (in the reserved shared region) and the first dangling pointer SIGSEGVs
+  (ELR 0x10338e9d4 / FAR 0x10341432e in the `-d int` trace). The working route is the shared
+  cache rewritten and mapped by the kernel — the natural M1 (Bergamota's Renegade does it).
+- Re-signature ad hoc on the host chosen for code signing (0047's policy marks signed root
+  binaries platform; no trust-cache patch needed); `--mark-arm64` relabels the rewritten slices
+  because dyld with `ptrauth_disabled=1` demands arm64. One flaky early-boot panic in
+  `IODTGetCellCounts` seen once under QEMU, not reproduced, regression clean.
+
+### 2026-12-10, day and night session — gate M1: the shared cache rewritten and mapped, and a root shell of macOS 13.5
+
+Mission M1 of [the report of 2026-12-09](docs/research/2026-12-09-real-macos-on-pi5.md), the
+continuation of M0. Everything ran under QEMU `virt -cpu cortex-a76` on the bench Mac; the board was
+not powered and is not wired to this Mac (no serial device, no PiKVM link, no relay on the segment).
+Full account: [docs/research/2026-12-10-m1-shared-cache-and-launchd.md](docs/research/2026-12-10-m1-shared-cache-and-launchd.md).
+
+- M1a passed: `tools/pacstrip/cache.py` rewrites the arm64e dyld shared cache in place through its
+  own header (2 files, 12 mappings, 2,499 images, 6,585 instruction sections): 437,443,448 words
+  scanned, **13,630,305 PAC encodings rewritten**, 6,101,250 HINT-space words and 9 `ldraa` left
+  (the EL0 fallback of 0084), sizes unchanged, audit `--check` at zero, and an independent byte
+  comparison finds no difference outside the instruction sections. 19 synthetic-fixture tests; the
+  suite is 511 tests and `make check` is green. 20 s with `--jobs 8`.
+- M1b passed (S3 closed): our kernel prelinked with Apple's HFS+ of the tvOS kernelcache, a 3.6 GiB
+  HFS+ root holding the rewritten `/bin/ls`, `/usr/lib/dyld` and the cache under
+  `/System/Library/dyld/`: `ls /` prints `System bin dev etc sbin tmp usr` and exits 0
+  (`work/m1-arm64e1.log`). The lesson that made it run: **the `ptrauth_disabled=1` flag follows the
+  ABI label of the image** (patch 0083, regenerated) — an arm64-labelled `/bin/ls` makes dyld read
+  Apple's threaded bind stream as `bad bind opcode 0x5A` and abort.
+- M1c passed on the last run: Apple's `/sbin/launchd` of 13.5 is pid 1 on a pruned macOS root
+  (3.7 GiB), runs its ignition, its ondemand mode and the **whole boot-task list** of 13.5
+  (`fsck`, `mount-phase-1`, `data-protection`, `fips`, `rc.trampoline`, …), and gives a **root shell
+  on the serial console**, `-sh-3.2#` with `/bin/bash` 3.2 as pid 2 (`work/m1-m1final.log`).
+- Three kernel stand-ins on the way, each with its patch: 0086 `setaudit_addr()` accepts the record
+  (launchd asserts on `ENOSYS`, offset 0x15C1C); 0087 `audit_session_self()` hands out a port of the
+  process's own; 0085 compiles the arm64e chained-fixup paths of the dyld pager on a kernel without
+  ptrauth (`unknown pointer_format 12` before it).
+- The wall that cost the day, and how it was named: `vm_fault() KERN_FAILURE from user fault @
+  sleh.c:1477`, because `vm_fault()` refuses to fault for user space when the thread's preemption
+  count is raised. Three instrumented kernels narrowed it (`sleh_synchronous` entry: 0; before
+  `vm_fault`: 0; end of `unix_syscall`: **1**) to **syscall 428, `audit_session_self`**: patch 0087's
+  first version never unlocked the port that `ipc_port_alloc()` returns locked, so a spinlock stayed
+  held into EL0. `ipc_port_unlock()`, exported for the bsd files, closes it. A QEMU `-d int` trace
+  had shown the fault was a *prefetch* abort at a page nobody mapped, and that the address moved
+  from run to run — a leak, not a bad pointer.
+- Userland stand-ins, documented as such: `/sbin/fsck` is a `#!/bin/sh` script of ours (Apple's exits
+  8, launchd treats that as a failed required task and panics; there is no `md0` node under the
+  kernel's `devfs`), Apple's binary kept as `/sbin/fsck.apple`; `/usr/libexec/xpcproxy` had to be
+  present, because launchd spawns the single-user shell through it.
+- Recipes kept for the next session: `build-boot.sh NAME [SECONDS]`, outside the repository (build, prelink
+  with Apple's HFS+, pack, boot, print the panic), `prelink-pack.sh` (`CMDLINE=…` overrides the boot
+  args; `-s` for single-user), `boot-macN.sh NAME SECONDS PAYLOAD`, `boot-mac-dbg.sh` for
+  `-d int -D trace.int`. The root image is edited with `hdiutil attach -imagekey
+  diskimage-class=CRawDiskImage` and files copied in (rewrite with `python3 -m tools.pacstrip`,
+  then `codesign -f -s - --no-strict`).
+- Fixes to remember: a `| tail` after a build hides its exit status — `build-boot.sh` checks it and
+  prints the first `error:` lines. QEMU `-cpu cortex-a76` has no ptrauth, so a rewritten cache is the
+  only way in; `mmap`'s nano-zone warning from libmalloc is still there and still harmless.
+
+### 2026-12-10 22:10 to 2026-12-11 — mission M3 on the host: the console input, the null parent, the card of macOS; the bench was not there
+
+- **The bench did not answer, so no gesture of the bench was made.** The author released it at 22:10
+  and left the DarwinTV card in the Mac's reader, with no other microSD. At 23:02, from the Mac
+  (`192.0.2.103`), the PiKVM (`192.0.2.152`) and the plug (`192.0.2.29`) both answered
+  `No route to host`, and the Pi 5's SD OS was not reachable either: the bench's network was down.
+  Phase A (the tvOS non-regression on the board) and phase B (the card of macOS played on the board)
+  are therefore written as a procedure, `docs/research/2026-12-11-m3-bench-procedure.md`, gesture by
+  gesture with the UART line each one produces, and not performed. Everything below is host and QEMU.
+- **Q106 — the console input was a bit.** Two boots of the same root (`root-mac-m3.img`, the six
+  pristine corecrypto sections) and the same prelink, one argument apart: with `serial=1` two typed
+  commands (`echo S1-TYPED-AT-150` at 150 s, `…-180` at 180 s) were swallowed whole — no echo, no
+  output; with `serial=3` the shell answered `S3-TYPED-AT-75` and `S3_42_OK`. The source says why:
+  `serial=` is a mask, and `serial_keyboard_init()` returns at its first line when bit 1
+  (`SERIALMODE_INPUT`) is clear (`osfmk/console/serial_general.c:57`, `arm_init.c:534`). Q106 is
+  closed; the bench's line is `serial=3` in `tools/adt`, `tools/payload`, `scripts/build-tvos-qemu.sh`
+  and the four pages that quote it; M2r's rule that a typed command had to be a program installed in
+  the image is withdrawn.
+- **Palier 2 — the panic: 1 boot in 8, then 0 in 50.** A clean `HEAD` rebuilt (`xnu-8796.141.3-59-g2930789`,
+  `make check` 526 passed) booted twenty times in single-user: twenty `-sh-3.2#`, no panic. M2r's
+  payload (`payload-rev-s3m2r.bin`) booted eight times: **one** `Kernel data abort` at
+  `pc 0xfffffff007780d88`, `lr 0xfffffff007781048`, `x0 = 0`, `esr 0x96000005`, `far 0`
+  (`m3-old-6.log`), the same fault as `rev-s3m2r.log`. The sources name it:
+  `iokit/Kernel/IODeviceTreeSupport.cpp:1236` asks the *parent* entry for its cell counts, and
+  `copyParentEntry(gIODTPlane)` answers NULL at the top of the plane or for an entry that is not
+  attached in it. Patch 0093 ends the walk where Apple's own code ends one level below and prints
+  `dtv iokit: <entry> has no parent in the device tree…` once. Thirty boots of the patched kernel
+  (`m3-p3-1` to `m3-p3-30.log`): 0 panics, 0 lines — the path was not taken in any of them. What the
+  next fifty boots say is in their logs; what is claimed here is a rate below 1 in 50 under QEMU and
+  a null dereference that cannot happen any more whatever the rate.
+- **Palier 3 — the card of macOS, as a file of the host.** `tools/cardimage` (14 tests) writes the
+  master boot record and a 1 GiB FAT32 `BOOT` volume and puts an HFS+ root behind it, refusing a
+  name that exists, five entries, an empty one and an overlap; it prints both slices' SHA-256, and
+  `--verify` reads an image or a *device* back the same way. `scripts/mkcard-macos.sh` fills it from
+  the repository's loader, device tree, `config.txt` and a payload packed for the board. The root is
+  `root-mac-m4.img`, `tools.rootimage.build`'s, with the six pristine corecrypto sections
+  (`ec2f7fe7…`, `0a7ac261…`, `27ecac19…`, `9f090792…`, `4cf94158…`, `b0e696c7…`), the real `/bin/sh`
+  of 99,424 bytes, `launchd`, `dyld` and the two files of the shared cache; at 23:26 it received
+  Apple's `/usr/bin/uname`, `/usr/bin/vm_stat` and `/usr/sbin/sysctl` — rewritten by `tools.pacstrip`,
+  ad-hoc signed — so that a boot can answer the three commands the mission asks for, and the rebuilt
+  `/bin/dtv-sysctl`.
+- **The reference boot, under QEMU** (`m3-card-4.log`, `m3-card-5.log`): the mock medium announces
+  `0x12ce00000` bytes, `master boot record: signature 0x55aa at byte 510`, `entry 1: type 0x0c …
+  2097152 blocks (1024 MiB)`, `entry 2: type 0xaf … first block 2099200, 7759872 blocks (3789 MiB)`,
+  then `the root device is disk0s2: b(2, 512)` and `dtv root: … mounted read-write (dtv_cow=1,
+  dtv_root_rw=1)`, and gives `-sh-3.2#`. Typed into that shell: `uname -a` → `Darwin localhost 22.6.0
+  Darwin Kernel Version 22.6.0: … xnu-8796.141.3-60-g6e9d118-dirty/BUILD/obj/RELEASE_ARM64_BCM2712
+  QEMU`; `sysctl hw.pagesize` → `hw.pagesize: 16384`; `vm_stat` → its report (`Pages free: …`,
+  `Pageins: 3953`, `Pageouts: 0`); `dtv-sysctl kern.dtv.disk.blocks_read` → **122,448** blocks of 512
+  bytes, i.e. 59.8 MiB read of the root for the boot, and `requests_failed` → 0. At the driver's
+  measured 4.01 MiB/s that is **about 15 s of reads, estimated and not measured**: this boot read
+  them out of the host's RAM. The card of the record is the fourth of the night,
+  `card-macos-5g-m7.img` (`p1` `a0dccdfb…`, `p2` `b455dfb1…`), with the clean kernel of `HEAD`
+  (`xnu-8796.141.3-61-g6bea729`, no `-dirty`) and `allow_static_exec` in its payload; its boot
+  (`m3-card-6.log`) answers `uname -a` → `Darwin localhost 22.6.0 … 61-g6bea729 …`,
+  `kern.dtv.disk.blocks_read` = **123,032** blocks, `sysctl hw.pagesize` → `16384`, and `vm_stat` →
+  `Pages free: 445294` with `Pageins`/`Pageouts` lines.
+- **A wall named on the way: `Killed: 9`.** The first card of the night carried a line without
+  `allow_static_exec`; every `dtv-sysctl` on it died with `Killed: 9` and no other word, while Apple's
+  three dynamic binaries ran in the same shell. The kernel refuses a static image
+  (`EXEC_EXIT_REASON_BAD_MACHO`, a SIGKILL). The flag added, the same binary answers; the script's
+  header carries the reason now.
+- **The incident of the night, said plainly.** Looking for the device node of an image I ran
+  `diskutil mount /dev/disk23`; that node was the bench card's `BOOT`, and `/Volumes/BOOT/README.txt`
+  was rewritten. `diff` shows the bytes written are those of `configs/pi5/SD_CARD_README.txt`, so the
+  file reads what it read; the AppleDouble `._README.txt` the mount created was removed;
+  `kernel8.img` (`19929484…`) and `payload.bin` (`1361bae9…`) read back with the digests they had.
+  Nothing else on the card was written. The card had been mounted read-write since the session of
+  2026-12-07, which is what let a `diskutil mount` of a *number* land on it: it was unmounted at 23:05
+  (`diskutil unmountDisk /dev/disk9`), and a file-level copy of both volumes sits at
+  a backup of `{BOOT,TVOS}`, outside the repository (`ditto`), made before anything else of the
+  night.
+- **Where the macOS line stops tonight**: the multiuser road, at `EndpointSecurity`, for the reasons of
+  the memo in the note (no published source, a fileset layout the prelinker cannot enter, no symbol
+  names in the collection). Palier 5 waits for the bench to answer and for the card to be in the Pi 5.
+
+### 2026-12-11, 05:14 to 05:58 — the card of macOS boots on the board, to a shell
+
+The author put the DarwinTV card in the Pi 5 and said the rest of the bench was in place at 05:14.
+The bench had been unreachable all night (`No route to host` at 23:02 and at 00:08); at 05:14 the
+PiKVM answered (`up 23 hours`, API 200) and the plug verified. Two things were done with the card,
+in that order: the tvOS side as it stood, then the card rewritten as the card of macOS.
+
+- **Phase A — the card as it was (tvOS 16.6's root).** The TFTP root served a payload built from
+  `HEAD` that night (`xnu-8796.141.3-61-g6bea729-dirty`, 00:06, the prelink `m3-tvos`: Apple's HFS+
+  and `AppleFSCompressionTypeZlib` from the tvOS kernelcache) and the line of the card's own payload,
+  `debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=disk0s2 allow_static_exec dtvfb_pattern=1
+  dtvcrash=1` (`logs/uart_20261211-052110.log`):
+
+  ```text
+  +  37.639  DarwinTV loader
+  +  52.425  Darwin Kernel Version 22.6.0: Fri Dec 11 00:06:08 AST 2026; anthony:xnu-8796.141.3-61-g6bea729-dirty
+  +  52.883  dtv_disk: disk0: master boot record: signature 0x55aa at byte 510
+            dtv_disk: disk0: entry 1: type 0x0b (FAT32 (CHS)), first block 2048, 2000000 blocks (976 MiB)
+            dtv_disk: disk0: entry 2: type 0xaf (Apple HFS, HFS+), first block 2002944, 28536832 blocks (13934 MiB)
+  +  52.992  dtv_disk: the root device is disk0s2: b(1, 512), 28536832 blocks of 512 bytes
+  +  52.992  hfs: mounted TVOS on device b(1, 512)
+  +  53.193  ignite() returned 8 — ignition disabled
+  +  53.985  com.apple.xpc.launchd <Notice>: hello
+  +  54.186  (fsck) <Notice>: Doing boot task
+  +  55.893  MACH Reboot
+  +  85.743  panic(cpu 0 caller 0xfffffff0078a04bc): Halt/Restart Timed Out @IOPlatformExpert.cpp:902
+  ```
+
+  So the board reads the card through our own SDHCI driver, mounts the tvOS root and runs `launchd`
+  and its first boot task; Apple's `/sbin/fsck` (the Mach-O, not our script, which the macOS root
+  carries) cannot get the volume's information, `launchd` asks for a restart, and the port cannot
+  restart the board: `Halt/Restart Timed Out`. The log of 2026-12-08 (`uart_20261208-223921.log`,
+  tree `-45-g48a7f2`) ran 160 services on this same card, so this is **not** a non-regression: the
+  first boot task now ends the boot. The cause is located (the fsck task and the missing
+  halt/restart), the difference from 2026-12-08 is not explained, and it is written down as the
+  next thing to look at rather than as a pass.
+- **The loader's own words, from the real A76 (two confidence-A facts).** `isar0:
+  0x0000100010211120`, `isar1: 0x0000000000100001`, `mmfr1: 0x0000000010212122`, `ctr:
+  0x000000009444c004`, `vm_page_bootstrap: 254292 free pages, 4780 wired pages`. The two `isar`
+  registers are **exactly** what QEMU's `cortex-a76` model presents (`docs/facts.md`), so the model
+  is not the difference in anything that depends on them.
+- **Phase B — the card rewritten as the card of macOS, and it boots.** The image of the night
+  (`card-macos-5g-m7.img`, p1 `a0dccdfb…`, p2 `b455dfb1…`) was written to the card by the author
+  (`sudo dd`, 5,047,844,864 bytes in 68.7 s) and read back (57.9 s). `python3 -m tools.cardimage
+  --verify` on the read-back gives **p1 `a0dccdfb…` identical**; p2 differs, because macOS had
+  auto-mounted both volumes after the write and written a `/.fseventsd` on the HFS+ one. The
+  comparison file by file settles it: **422 files in the image, 425 on the card, every one of the
+  422 with the same SHA-256**, the three extra being `/.fseventsd/{000000000a33d8a9,
+  00000000000a33d8aa,fseventsd-uuid}`. The card is the image.
+- **The boot, on the board** (`logs/uart_20261211-055243.log`, `-055646.log`, screenshot
+  `logs/screen_20261211-0558-macos-card.jpg`), with the tree `build/netboot/darwintv-macos`: the
+  loader of `HEAD` for 0x80000, `payload.bin` 37,196,952 bytes, the line
+  `debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=disk0s2 dtv_cow=1 dtv_root_rw=1
+  allow_static_exec -s`:
+
+  ```text
+  +  38.167  DarwinTV loader
+  +  52.988  Darwin Kernel Version 22.6.0: Thu Dec 10 23:52:57 AST 2026; anthony:xnu-8796.141.3-61-g6bea729
+  +  53.432  dtv_disk: disk0: master boot record: signature 0x55aa at byte 510
+  +  53.476  dtv_disk: the root device is disk0s2: b(1, 512), 7759872 blocks of 512 bytes
+  +  53.709  hfs: mounted DTVROOT on device b(1, 512)
+  +  53.709  dtv root: the disk of DarwinTV over what is written kept in memory, mounted read-write (dtv_cow=1, dtv_root_rw=1)
+  +  83.611  -sh-3.2#
+  + 100.240  -sh-3.2# uname -a
+            Darwin localhost 22.6.0 Darwin Kernel Version 22.6.0: Thu Dec 10 23:52:57 AST 2026; anthony:xnu-8796.141.3-61-g6bea729/BUILD/obj/RELEASE_ARM64_BCM2712
+  + 120.275  dtv-sysctl: kern.dtv.disk.blocks_read = 123032
+  + 140.309  hw.pagesize: 16384
+  + 160.253  Pages free: 248726.   Pageins: 3954.
+  + 173.515  -sh-3.2# ls /   →  System  etc  tmp
+  +  20.236  dtv-sysctl: kern.dtv.disk.requests_failed = 0
+  ```
+
+  **macOS 13.5's root, out of the card, on the real Pi 5, with a shell and the kernel of `HEAD`** —
+  the first time this project does that on hardware, and the first time a root of macOS comes from a
+  disk on this board at all. No `dtv trap:` line appears: nothing on this path asks the CPU for an
+  encoding the A76 lacks, which is itself the answer to the question those lines would settle.
+- **The bench, put back neutral at 05:58**: `hil setup --uninstall` (service `inactive`,
+  `not-found`), `hil-deploy --empty` (TFTP root empty), `hil-power off` at 05:57:30 (plug off,
+  read back). The card of macOS stays in the Pi 5; the EEPROM is untouched.
+
+### 2026-12-11, 06:12 to 06:19 — the multiuser boot of macOS on the board, and the wall it stops at
+
+The bench was free and the card of macOS in the Pi 5 since 05:58. Nothing was changed on the card:
+the point was the *other* half of `launchd`'s boot, the one a single-user boot never reaches.
+
+- **What was served.** A payload packed from the same prelinked kernel the shell boot used
+  (`m3-hfs5`, `xnu-8796.141.3-61-g6bea729`), for the board (`--board pi5 --upper-bank`), with the
+  card's line minus `-s`: `debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=disk0s2 dtv_cow=1
+  dtv_root_rw=1 allow_static_exec` (37,196,936 bytes). `hil setup` passed, `hil-deploy
+  build/netboot/darwintv-macos` verified 4 files, one capture of 240 s, the plug on at 06:13:01.
+- **What the board printed** (`logs/uart_20261211-061256.log`, 581 lines):
+
+  ```text
+  +  33.377  DarwinTV loader
+  +  48.199  Darwin Kernel Version 22.6.0: ... xnu-8796.141.3-61-g6bea729
+  +  48.643  dtv_disk: disk0: master boot record: signature 0x55aa at byte 510
+  +  48.692  dtv_disk: the root device is disk0s2: b(1, 512), 7759872 blocks of 512 bytes
+  +  48.692  hfs: mounted DTVROOT on device b(1, 512)
+  +  48.735  dtv root: ... mounted read-write (dtv_cow=1, dtv_root_rw=1)
+  +  50.504  com.apple.xpc.launchd: Darwin Bootstrapper Version 7.0.0 ... root:libxpc_executables-2462.141.1~2/launchd/RELEASE_ARM64E
+  +  50.550  (mount-phase-1) Doing boot task
+  ...       20 boot tasks: mount-phase-1, data-protection, detect-installed-roots, select-boot-mode,
+            commit-boot-mode, auto-pivot-root, allow-non-platform-code, restore-datapartition (absent),
+            mount-phase-2, enable-swap, sandbox-enable-root-translation, init-with-data-volume,
+            deferred_install (absent), fips, cache-start, dirs_cleaner, xpcroleaccountd,
+            init_featureflags, auearlyboot (absent), EndpointSecurity
+  +  84.158  endpointsecurityd: Timed out waiting for EndpointSecurityDriver to appear (30.000000 seconds).
+  +  84.158  (EndpointSecurity) <Emergency>: Boot task failed: EndpointSecurity - exited due to exit(242)
+  +  84.158  (EndpointSecurity) <Emergency>: Panicking in 3 seconds.
+  +  87.163  panic(cpu 0 caller 0xfffffff00789e8dc): userspace panic: boot task failure: EndpointSecurity - exited due to exit(242)
+  ```
+
+  So **the multiuser boot of macOS on the Pi 5 runs twenty boot tasks and stops at one**, and it is
+  the same one, in the same order, as the card boot of QEMU (`m3-mu1.log`, outside the repository).
+  Twenty boot tasks is more than any other root has reached on this board.
+- **What the log adds on the way** (all firsts on the hardware): `init_data_protection: No SEP
+  present on this device` (the task passes); `select-boot-mode` gives up on
+  `fsctl(APFSIOC_GET_DEV_BY_ROLE) error: 2` and on the absent boot UUID, and `launchd` continues in
+  the non-platform mode it falls back to; `dirs_cleaner` fails its two `renamex_np(..., RENAME_SWAP)`
+  with `errno=45` (HFS+ has no swap, EOPNOTSUPP) and is not fatal; `launchd` cannot open
+  `/private/var/log/com.apple.xpc.launchd/launchd.log` (error 2) and says so on every event, which
+  is why it flushes its log to the console; `mount -P 2` is answered 0 by the shim of Q70
+  (`scripts/tvosroot-mount-shim.sh`), so `mount-phase-2` "passes" without a Data volume — the shim is
+  the reason the wall is EndpointSecurity and not the volume group.
+- **The bench, neutral again at 06:19**: `hil-power off` (plug off, read back), `hil-deploy --empty`
+  (TFTP root empty), `hil setup --uninstall` (service `inactive`, `not-found`; `eth0.network`
+  restored). The card of macOS stays in the Pi 5; the EEPROM is untouched. The netboot tree's
+  `payload.bin` was put back to the single-user one.
+
+### 2026-12-13, 15:18 — Lot 0 baseline: Pi 5 hardware mission opened (`NEXT_TASK_PI5.md`)
+
+`hil setup` re-enabled `darwintv-netboot.service` (`hil setup --check` PASS, plug alias and MAC
+verified). Freshly built `pi5-0x80000` loader deployed with `config-netboot-nopayload.txt` and
+`bcm2712-rpi-5-b.dtb`; `hil run --timeout 60 --wait-sd 0 --expect "DarwinTV loader"` passed
+(`logs/uart_20261213-151844.log`): `DarwinTV loader` at boot `+13.559 s` (board rev `c04171`,
+`RP1_CHIP_INFO 20001927`, `xHC0`/`xHC1` ver 272 / `HCC 0x0240fe6d` / 3 ports / 64 slots, Ethernet
+MAC `xx:xx:xx:xx:xx:01`, 1000 full duplex). Plug powered off after capture. Note: without
+`pciex4_reset=0`, the bootloader logs `PCI2 reset` at 12.16 s just before OS handoff; ADR 0014 D1
+adds `pciex4_reset=0` to `configs/pi5/config-netboot.txt` and `config-sdcard.txt` starting with
+Lot A.
+
+### 2026-12-13, 15:38 to 15:50 — Lot A (gate G3a): BCM2712 PCIe2 and RP1 read-only discovery passed
+
+- **Pass 1 (`logs/uart_20261213-153850.log`):** XNU with `DtvPCIe` (patch 0104) + `tools/init/rootfs.img`
+  ramdisk (27.3 MB payload) booted over TFTP with `pciex4_reset=0`. `DtvPCIe` read `pcie2 @ 0x1000120000`
+  `rev 0x0500`, `status 0x0003e0b0` (`rc=1 dl=1 phy=1`), `ctrl 0x00000004` (`perst_n=1`), `RC 0:00.0`
+  `id 0x271214e4`, `class_rev 0x06040030`, `lnksta 0x9042` (`gen2 x4`), `out[0]` CPU `0x1c_00000000`
+  → PCIe `0x80000000` (1 GiB), `in[bar2]` PCIe `0x0` → CPU `0x0` (64 GiB, code `0x15`, remap `0x1`),
+  and **RC bus register `0x18` = `0/0/0`**. Because the bootloader left `secondary_bus = 0`, `1:00.0`
+  via `EXT_CFG_INDEX` returned UR (`-19`). No CPU abort; reached `dtv# `.
+- **Pass 2 (`logs/uart_20261213-154933.log`):** `dtv_pcie_brcm_ensure_sec_bus()` sets the RC's own
+  `0x18` from `0/0/0` to `0/1/1` (`0x00010100`, never writing RP1). Real Pi 5 UART output:
+  - `RC 0:00.0 id 0x271214e4 cmd_sts 0x00100146 class_rev 0x06040030 bus 0/0/0 mem_bl 0xbff08000 lnksta 0x9042 (gen2 x4)`
+  - `endpoint 1:00.0 1de4:0001 rev 0x00 class 0x020000 hdr 0x00 cmd 0x0146 sts 0x0010 subsys 0000:0000 int pin=1 line=255`
+  - `BAR0 mem32 pcie 0x80410000`, `BAR1 mem32 pcie 0x80000000`, `BAR2 mem32 pcie 0x80400000`, BAR3–BAR5 unassigned
+  - `MSI-X cap @ 0xb0 entries=61 ctrl=0x003c table=BAR0+0x0 pba=BAR0+0x2000`
+  - `RP1 BAR1 pcie 0x80000000 -> cpu 0x1c00000000 (window avail 0x40000000)`
+  - `RP1 SYSINFO chip_id 0x20001927 platform 0x00000002 (ASIC)`
+  - `RP1 ready (chip_id 0x20001927, BAR1 cpu 0x1c00000000)`
+  Zero writes to RP1; plug powered off after capture. All values promoted to `docs/facts.md` (A).
+
+### 2026-12-13, 16:07 to 16:18 — Lot B (gate G3d): RP1 DWC3/xHCI dual-controller bring-up and live 1:1 DMA passed
+
+- **Pass 1 — read-only probe (`logs/uart_20261213-160755.log`, `dtvxhci_probe=1`):** XNU with patch
+  0105 (`dtv_dwc3.c` + `DtvXHCI.cpp` RP1 backend) booted over TFTP with zero writes to USB. Both
+  `USBHOST0` (`cpu 0x1c_00200000`) and `USBHOST1` (`cpu 0x1c_00300000`) read identical Synopsys
+  DWC_usb3 3.30b (`GSNPSID 0x5533330b`, `GHWPARAMS0 0x40208049` `mode=1 awidth=64`, `GCTL
+  0x61a81004`, `GSTS 0x7e800001`) and xHCI 1.10 (`CAP 0x01100020`, `HCS1 0x03000440` 3 ports/64
+  slots, `HCS2 0x140000f1` 2 scratchpads, `HCC1 0x0240fe6d` 64B contexts/AC64/PPC, `DBOFF 0x500`,
+  `RTSOFF 0x460`). Firmware `DCBAAP` read `0x00000000:3ba2d000` (`USBHOST0`) and
+  `0x00000000:3bb2d000` (`USBHOST1`), proving 1:1 DMA addressing through `in[bar2]`. All 6 root
+  ports read `PORTSC 0x000002a0` (`ccs=0, ped=0, pp=1, pls=5`, powered, nothing plugged in); PiKVM
+  `/api/hid` also confirmed `keyboard.online: false`.
+- **Pass 2 — live start + DMA verification (`logs/uart_20261213-161656.log`):** same kernel without
+  `dtvxhci_probe=1`. Both controllers applied DWC3 host quirks, reset xHCI, allocated DCBAA + 2
+  scratchpad buffers + Command Ring + Event Ring + ERST via 1:1 PCIe DMA, started xHCI, and executed
+  a live `NO OP` Command TRB (`TRB type 23`) with Command Completion Event (`CC=SUCCESS`) written
+  back into BCM2712 RAM by RP1:
+  - `dtv xhci[0]: NO OP command ok (DMA verified)`
+  - `dtv xhci[1]: NO OP command ok (DMA verified)`
+  - `dtv xhci: 2 RP1 controller(s) started, polling`
+  Zero panics, zero aborts; plug powered off after capture.
+- **QEMU `TVOS_USB=1` non-regression (`/tmp/tv-lotb-reg/reg3.log`):** same kernel under `hvf`/GICv3
+  selected the ECAM backend (`dtv pcie: no brcm,bcm2712-pcie node, off`), attached QEMU's `usb-kbd`,
+  and delivered `right` (`0x07/0x4f`) and `ret` (`0x07/0x28`) down/up events to `DtvHIDKeyboard`.
+- **Remaining physical step for full G3d closure on Pi 5:** attach a physical USB keyboard (or PiKVM
+  OTG cable) to a Pi 5 USB-A port and verify keypresses in the kernel serial log (and then tvOS
+  `backboardd`), awaiting the author (§7 item 1).
+
+### 2026-12-13, 16:59 to 17:27 — Lot C (gate G3c): RP1 Cadence GEM Ethernet passed (kernel-on-board level)
+
+- **Architecture decision:** built-in BSD `ifnet` KPI (`bsd/dev/dtv_eth_ifnet.c` → `en0`, with
+  `bpfattach`/`bpf_tap_in`/`bpf_tap_out` and `SIOCGIFMEDIA32/64`) + minimal IOKit
+  `IONetworkStack`/`IOEthernetController`/`IOEthernetInterface` publication in `DtvEthernet.cpp`,
+  backed by freestanding plain-C `dtv_gem.{c,h}` (patch 0106, host fake `tests/dtv_gem_host.c` with
+  200-frame 64-bit/32-bit wrap-around loopback).
+- **Pass 1 — read-only probe (`logs/uart_20261213-165938.log`, `dtveth_probe=1`):** Cadence GEM at
+  `cpu 0x1c_00100000` read `MID 0x00070109` (`id=0x007`, `rev=0x0109`), `NCR 0x00000010` (`MPE=1`
+  already set by firmware), `NCFGR 0x00d40502`, `DMACFG 0x4020071f`, `RBQP 0x0:3c320500`, `TBQP
+  0x0:3c320a90` (1:1 DMA), `DCFG1 0x08508513` (`irqcor=0`, `dbwdef=4` 128-bit), `DCFG6 0x08820000`
+  (`q=1`, `daw64=1`), and `SA1 0x0:0x0` (cleared by bootloader after netboot). Clause 22 MDIO at PHY
+  addr `1` read **`0x600d84a2`** (`BCM54213PE`), `link=up 1000Mbps FD`.
+- **MAC propagation:** added `fdt_ethernet_mac()` in `bootloader/src/fdt.c` + `boot.c` and a 6-byte
+  `local-mac-address` slot in `/arm-io/pcie2` (`tools/adt/adt.py`), patching the firmware's runtime
+  OTP MAC (`xx:xx:xx:xx:xx:01`) into the ADT at boot.
+- **Pass 2 — cache-alias diagnosis (`logs/uart_20261213-171835.log`):** `inTaskWithPhysicalMask` +
+  separate write-combine map left stale cacheable aliases (`rx=0`); switching `DtvEthernet::dmaAlloc`
+  to `DtvXHCI`'s `inTaskWithOptions(..., kIOMapWriteCombineCache)` fixed bidirectional DMA at once.
+- **Pass 3 — full live proof (`logs/uart_20261213-172534.log`, `dtveth_ip=192.168.77.60/24`):**
+  - `en0` attached with `xx:xx:xx:xx:xx:01`, `1000Mbps FD`, `192.168.77.60/24`, and published IOKit
+    `IONetworkStack` + `IOEthernetInterface (en0)`.
+  - PiKVM `ping -c 10 -i 0.2 192.168.77.60`: **10/10 received, 0% loss**, RTT `0.348/0.808/1.796 ms`.
+  - PiKVM `ip neigh show dev eth0`: **`192.168.77.60 lladdr xx:xx:xx:xx:xx:01 REACHABLE`**.
+  - 262,144-byte random TCP transfer from PiKVM to `/bin/dtv-nettest` (`tools/init/nettest.c`):
+    completed in **`0.049 s` (`5,171.9 KiB/s`)**, matching SHA-256
+    `94f00d6335131bfb085dd84c7aa7548122cef93d754a418bbf9f0796987504c2` on both sides; ring counters
+    `rx=197 (275468 B, wraps=3, drop=0) tx=131 (9461 B, wraps=2, err=0, inflight=0)`.
+  - `hil setup --check`: PASS; QEMU `TVOS_USB=1` non-regression: PASS (`dtv eth: no brcm,bcm2712-pcie
+    node, off`; USB keyboard Right Arrow delivered). Plug powered off after capture.
+
+### 2026-12-13, 18:14 to 18:43 — Lot D (gate G3b): BCM2712 `mip0` + RP1 MSI-X interrupts passed
+
+- **Implementation (patch 0107):** `pe_gicv2_configure_spi()` in `pexpert/arm/pe_gicv2.c`, guarded
+  `cfg_wr32`/`set_inbound_win`/`disable_internal_msi` in `dtv_pcie_brcm.{c,h}`, freestanding
+  `dtv_rp1_irq.{c,h}` (host fake `tests/dtv_rp1_irq_host.c` + `tests/test_dtv_rp1_irq.py`),
+  `dtv_rp1_irq_register/rearm/count` in `DtvPCIe.cpp`, `IMOD=0` on `irq=true` in `dtv_xhci.{c,h}`,
+  and lost-wakeup-free `assert_wait_deadline` loops replacing polling in `DtvEthernet.cpp` (vec 6,
+  level/IACK) and `DtvXHCI.cpp` (`USBHOST0` vec 31, `USBHOST1` vec 36, edge).
+- **Pass 1 — read-only probe (`logs/uart_20261213-181452.log`, `dtvrp1_irq_probe=1`):** `mip0` at
+  `0x10_00130000` read `cfg=0:0, mask_h=0:0, mask_v=0:0, sts_h=0:0`, `rc_msi=0000000f:fffffffd`
+  (firmware leaves internal RC MSI catcher enabled), RP1 `APBS intstat=0:00000040` (bit 6
+  `RP1_INT_ETH` pending), `cfg[eth6]=0x0`, `cfg[usb31]=0x1000`, `cfg[usb36]=0x2000`, MSI-X cap
+  `0x003c0011` (61 entries, disabled).
+- **Pass 2 (`logs/uart_20261213-182011.log`):** Ethernet MSI-X worked on first try (`irq=377`,
+  `46.07 MiB/s`, `0.149 ms` min ping), while `USBHOST0`/`USBHOST1` reported `MSI-X irq=0` during
+  `NO OP` because xHCI `IMOD` reset default (`4000` = 1 ms) suppressed the edge when `drain()`
+  cleared `EHB` in microseconds. Clearing `IMOD=0` in `dtv_xhci.c` (`program()`) fixed both
+  controllers at once (`logs/uart_20261213-183455.log`: `irq=1` on both).
+- **Pass 3 — final live proof (`logs/uart_20261213-184021.log`):**
+  - `dtv pcie: mip0 + RP1 MSI-X initialized (in[bar3] 0xfffffff000 -> 0x1000130000, 61 vectors, SPI 128..188)`.
+  - **USB:** `USBHOST0` `NO OP command ok (DMA verified, MSI-X irq=1, vec=31, INTID=191)` and
+    `USBHOST1` `NO OP command ok (DMA verified, MSI-X irq=1, vec=36, INTID=196)`; `2 RP1
+    controller(s) started, MSI-X IRQ`.
+  - **Ethernet:** `en0 started, MSI-X IRQ (vec 6, INTID 166)`; PiKVM `ping -c 10 -i 0.2
+    192.168.77.60`: **10/10 received, 0% loss**, RTT **`0.145/0.231/0.552 ms`**; ARP verified
+    (`xx:xx:xx:xx:xx:01`); 262,144-byte random TCP transfer to `/bin/dtv-nettest` in **`0.005 s`
+    (`46.38 MiB/s`)**, matching SHA-256
+    `f49e2bd096215fd7a3f50637ba606039f692a8626ade1bbc371c1e98bea487d2`; ring counters `rx=237
+    (278462 B, wraps=3, bna=0, drop=0) tx=161 (10581 B, wraps=2, err=0) irq=372`, `RES=0 OVR=0`,
+    and `irq=372` unchanged across 20 s idle.
+  - `hil setup --check`: PASS; QEMU `TVOS_USB=1` non-regression (`reg2`): PASS (`DtvPCIe`/`DtvEthernet`
+    off, ECAM xHCI polling unchanged, `usb-kbd` Right Arrow `0x07/0x4f` delivered). Plug powered off.
+
+### 2026-12-13, 21:55 to 21:59 — Lot F (gate G3g): the kernel of patch 0110 on the Pi 5, no disk on the ports
+
+- **What was run:** the kernel with the USB mass storage core (patch 0110, built 21:11:01), over TFTP
+  from `/tmp/pi5-lotf/netboot` (`hil run --deploy … --timeout 130 --no-stop --wait-sd 0 --send
+  '/bin/dtv-nettest --once\r' --at 55`), `rd=md0 allow_static_exec dtveth_ip=192.168.77.60/24
+  dtveth_stats=1` — the line of Lot D, without `dtvdisk=usb`: the six ports were empty, so the
+  disk on the board could not be read, and what this pass says is that the lots B, C and D hold on
+  the kernel that now carries the disk.
+- **USB (`logs/uart_20261213-215518.log`):** `dtv xhci[0]: NO OP command ok (DMA verified, MSI-X
+  irq=1, vec=31, INTID=191)`, `dtv xhci[1]: NO OP command ok (DMA verified, MSI-X irq=1, vec=36,
+  INTID=196)`, `dtv xhci: 2 RP1 controller(s) started, MSI-X IRQ`; no mass storage line (the host
+  `usb-msd` answers ENODEV; `dtv_disk: disk0 … host sdhci-bcm2712` as before).
+- **Ethernet:** `en0 started, MSI-X IRQ (vec 6, INTID 166)`. From the PiKVM: `ping -c 10 -i 0.2
+  192.168.77.60` → **10/10 received, 0% loss**, RTT **`0.147/0.215/0.538 ms`**; `ip neigh show dev
+  eth0` → `192.168.77.60 lladdr xx:xx:xx:xx:xx:01 REACHABLE`.
+- **TCP (`logs/uart_20261213-215818.log`):** 262,144 random bytes from the PiKVM through `python3`
+  to `/bin/dtv-nettest`: `dtv-nettest: OK 262144
+  20aa2b04a66a88148da24151f714e63409c5ec1f509afb9d1fae85701b120345`, the digest of the sending side.
+  `irq=22` from the ping, flat afterwards; `RES=0 OVR=0`. The time of the transfer was not read
+  this time: the figure of record stays Lot D's `46.38 MiB/s` (cycle 34, the kernel of 0107).
+- **End of the pass:** `hil power off --wait-sd 0` (plug off at 21:58:41), `hil-deploy --empty` (the
+  TFTP root had the four files of the set; none left), `hil setup --check` PASS.
+
+### 2026-12-14, 00:17 to 00:20 — cycle 37: the kernel of patches 0111 and 0112 on the Pi 5, no disk on the ports
+
+- **What was run:** the kernel built from `xnu-8796.141.3-79-g0373773` (00:06:35), which times the
+  reads of the disk (patch 0111) and spins in the waits of the xHCI driver (patch 0112), over TFTP
+  from `/tmp/pi5-lotf/netboot` (`hil run --deploy … --timeout 130 --no-stop --wait-sd 0 --send
+  '/bin/dtv-nettest --once\r' --at 55`), the line of the pass of 21:55: `debug=0xc serial=3
+  keepsyms=1 -noprogress rd=md0 allow_static_exec dtveth_ip=192.168.77.60/24 dtveth_stats=1`, with
+  `tools/init/rootfs.img` as the RAM disk (a payload of 27,432,352 bytes, 11 segments). The six
+  ports were empty: the disk of the board could not be read, and what this pass says is that the
+  lots B, C and D hold on the kernel that now carries the two patches.
+- **USB (`logs/uart_20261214-001738.log`):** `dtv xhci[0]: NO OP command ok (DMA verified, MSI-X
+  irq=1, vec=31, INTID=191)`, `dtv xhci[1]: NO OP command ok (DMA verified, MSI-X irq=1, vec=36,
+  INTID=196)`; the registers read as on 2026-12-13 at 21:55 (`GSNPSID 0x5533330b`, `DCBAAP
+  0x00000000:3ba2d000` and `0x00000000:3bb2d000`, `PORTSC 0x000002a0` on the ports). `dtv_disk:
+  disk0: 30540800 blocks of 512 bytes (14912 MiB), read-only, host sdhci-bcm2712`: the card serves
+  the shell as before, and the host `usb-msd` was not asked.
+- **Ethernet:** `en0 started, MSI-X IRQ (vec 6, INTID 166, addr64=1, 64 RX/TX slots, …)`. From the
+  PiKVM: `ping -c 10 -i 0.2 192.168.77.60` → **10/10 received, 0% loss**, RTT
+  **`0.150/0.277/0.574 ms`**; `ip neigh show dev eth0` → `192.168.77.60 lladdr xx:xx:xx:xx:xx:01
+  REACHABLE`.
+- **TCP (`logs/uart_20261214-002021.log`):** 262,144 random bytes from the PiKVM through `python3`
+  to `/bin/dtv-nettest`: `dtv-nettest: OK 262144
+  48d26ddb08c2dcfab2ea8cdcc99b273d279ee74f99e4429f7aef9b24afabf2e0`, the digest of the sending side.
+  `irq=22` from the ping; `RES=0 OVR=0`.
+- **What the pass does not say:** the lines of patch 0111 print under `dtv_cow=1`, which this boot
+  of the shell does not carry, and no disk was on the ports: the cost of a read on the board is
+  not measured ([Q109](docs/open-questions.md)).
+- **End of the pass:** `hil power off --wait-sd 0` (plug off at 00:20:39), `hil-deploy --empty` (the
+  TFTP root empty), `hil setup --check` PASS.
+
+### 2026-12-14, 07:30 to 08:11 — cycle 41: Lot F on the Pi 5, tvOS from the USB SSD, a lease and a ping
+
+- **What was run:** two boots, power-on at 07:31:01.071 and 08:04:29.447, 420 s of log each (`logs/uart_20261214-073055.log`, SHA-256 `420c54fd9bf464cfe2222a891b902ca7acd4f8bf5ff4f388efbb18319bb7e914`; `logs/uart_20261214-080423.log`, `fba7f092b5fd8418c59e4ff61fd6edfcb63a188113dd1e33ea8b9039b4036b93`): the kernel of patches 0111 and 0112 (`prelink/lotf27/kernel.macho`, built 00:06:35) and the loader of 2026-12-13 17:05 over TFTP from `/tmp/pi5-lotf/netboot-lotf` (`hil run --deploy … --timeout 400 --no-stop --wait-sd 0 --expect 'DarwinTV loader'`), the command line `debug=0xc serial=3 keepsyms=1 -noprogress rd=md0 dtvdisk=usb usbrate=64 rd=disk0 dtv_cow=1 dtv_root_rw=1 allow_static_exec dtvcrash=1 dtvgpu=1 dtvmetal=2 dtvmetal_procs=backboardd,PineBoard dtvfb_stats=100 cpus=4 dtvscaler_gpu=0` (a payload of 38,488,080 bytes, SHA-256 `a26c55e18f2ed814a46cb2b9c3c74a2c3747b8e00ff5028112e4065bf521113b`). The root: tvOS 16.6 on a USB SSD of 128 GB (`USB HIKVISION PSSD 1401`) that the author put on the lower USB 3 port and wrote himself (`lotf-usb/root.img`).
+- **USB:** `dtv xhci: port 3: SuperSpeed device 152d:0562, slot 1` (+53.445, +53.371), `mass storage BOT: cfg 1, iface 0, IN 0x81 (1024 B, burst 15), OUT 0x02 (1024 B, burst 15)`, `dtv msd: USB HIKVISION PSSD 1401: 250069680 blocks x 512 B (122104 MiB, max_lun=0)`, `rate: 67108864 bytes (64 MiB) in 379 ms (172569 KiB/s, 168.5 MiB/s), 0 errors` (the second boot: `382 ms`, `167.1 MiB/s`). The five other ports: `PORTSC 0x000002a0`.
+- **Boot:** bootrom +3.379, bootloader +6.535, `Boot mode: NETWORK (02) order f1`, `config.txt` +18.202, the payload loaded +18.859, the loader +30.689, XNU +46.031, `hfs: mounted TVOS on device b(2, 0)` +54.293, `dtv fb: backboardd opened the display` +77.439, `Successfully spawned HeadBoard[137]` +101.330; the second boot: XNU +45.957, the mount +54.225, `HeadBoard[138]` +101.618. In both: 0 `0x8badf00d`, 0 panic, 0 crash of `backboardd`, `PineBoard` or `HeadBoard`; the lines of patch 0111 end at `28686 reads, 8104 ms in them, the longest 5 ms` and `27940 reads, 7915 ms in them, the longest 0 ms`.
+- **Ethernet:** `dtv eth: attached en0 (xx:xx:xx:xx:xx:01)`, `PHY @ addr 1 id 0x600d84a2 link=up 1000Mbps FD`, `IONetworkStack opened by configd`. The journal of `darwintv-netboot` on the PiKVM (UTC): 11:31:54 and 12:05:22, `DHCPACK(eth0) 192.168.77.21 xx:xx:xx:xx:xx:01 Apple-TV`, the client of tvOS — the firmware's is `PXEClient:Arch:00000:UNDI:002001` at +16 s — with the options 53, 54, 51, 58, 59, 1 and 28 only: no router, no DNS. Second boot, from the PiKVM: within seconds of the lease `ping -c 10 -i 0.2 192.168.77.21` gave **8/10 received**, `0.155/0.295/0.592 ms`; 90 s later **10/10**, `0.163/0.254/0.581 ms`; 200 s later **10/10**, `0.155/0.210/0.593 ms`; `ip neigh show dev eth0` gave `192.168.77.21 lladdr xx:xx:xx:xx:xx:01 DELAY`; `net.ipv4.ip_forward = 0` on the PiKVM.
+- **HDMI:** `hdmi: signal` in the summary of the first run is withdrawn, and `pas de signal` in the second is right: both captures are the placeholder of `ustreamer` (`/api/streamer`: `source.online: false`; `/api/streamer/snapshot`: HTTP 503). On the PiKVM, `lsusb` names the hub `2109:3431` and the UART `0403:6001` only: the capture stick `345f:2130` is off the bus since the boot of 2026-12-10 10:06 UTC. `hil-screen` reads the streamer's state since this pass. The firmware, for its part: `Select resolution HDMI0/2 hotplug 0 max_mode 2`, `Select resolution HDMI1/2 hotplug 1 max_mode 2`.
+- **What the pass does not say:** the frame of the board (Q112), a key on the board (no keyboard on the six ports; the PiKVM's HID has no output: its OTG cable is not on the Pi 5), the kill of L35 at an app's launch on the board, and the read-ahead of Q109 on the board.
+- **End of the pass:** `hil power off --wait-sd 0` (plug off at 07:57:56 and 08:11:38), `hil-deploy --empty` (the TFTP root empty), `hil setup --check` PASS.
+
+### 2026-12-14, 08:53 to after 12:00 — cycle 42: the keyboard on the Pi 5, the home screen on the HDMI, the keys to the shell, the mouse bound
+
+- **What was run:** twelve boots, `lotpi1` to `lotpi12`, their logs by time (`logs/uart_20261214-085300.log`, `-091333.log`, `-092205.log`, `-093341.log`, `-094445.log`, `-100652.log`, `-104013.log`, `-110623.log`, `-111829.log`, `-113044.log`, `-114257.log`, `-115743.log`), and two serial captures (`logs/uart_20261214-095346.log`, begun at 09:53:46; `logs/uart_20261214-101628.log`, begun at 10:16:28). Bootrom and bootloader `086b83e3` of 2026/05/26, boot by the network. The board: a HIKVISION PSSD of 128 GB on the port 3 of `xhci[0]` (SuperSpeed `152d:0562`), holding the image of the recipe that the author wrote with `dd` in the morning (`root.img`, the root that lists the test app `HelloTV`, outside the repository), and a wireless transceiver `045e:0745` on the port 2 of `xhci[1]` (full speed), put there by the author. Five kernels, each prelinked with Apple's HFS+ and the compression kext of tvOS 16.6: `lotf27` (patches through 0112), `lotf28` (0113, built 09:32:34), `lotf29` (0113 and 0114, built 10:32:37), `lotf31` (through 0115, built 11:40:46) and `lotf32` (through 0116). Two renderers: the GPU (`dtvmetal=2`, without `dtvmetal_software`) and the software one (`dtvmetal_software=1`). One boot on the quiet shell root (`-092205.log`); the eighth and the ninth with the keyboard self-test of the kernel (`dtvhid_test=120`, then `dtvhid_test=400`); the tenth with no key pressed; the last two with the mouse bound. The PiKVM's clock is UTC and the Mac's Atlantic (UTC-4): the times here are the Mac's. The frames are kept outside the repository, in `frames-42/`.
+- **USB, the keyboard:** on the kernel through 0112, the probe of the mass storage addresses the device of every port it looks at and then disables its slot: the device stays addressed, a device takes SET_ADDRESS only in its default state, and the keyboard attach, which found the port enabled and did not reset it, ended Address Device with a USB Transaction Error (completion code 4) at every retry: 1,283 failures in 1,200 s (`-085300.log`), 483 (`-091333.log`), 106 on the quiet shell root (`-092205.log`), 414 between +57.4 s and +424.5 s (`-093341.log`). With patch 0113 (`take_port_from()` resets a USB2 port at every call, enabled or not; the kernel `lotf28`): "port 2: full-speed device 045e:0745, slot 1", "boot keyboard: configuration 1, interface 0, endpoint 0x81, 8 bytes, bInterval 4", "keyboard attached (045e:0745, ctrl 1, port 2, slot 1)" 0.35 s after the controllers start; no line of completion code in three boots (`-094445.log`, `-100652.log`, `-104013.log`). The host fake was RED, then GREEN, before the build (4 failures without the change, 177 checks with it); the first run of the fake of 0114 caught a table of endpoint types that was wrong in the new code (3 is interrupt, 2 is control; 187 checks).
+- **USB, what the transceiver holds** (patch 0114, `-104013.log`): "045e:0745: interface 0: class 0x03 (HID), subclass 0x01, protocol 0x01, 1 endpoint(s)", "interface 0: endpoint 0x81: interrupt IN, wMaxPacketSize 0x0008, bInterval 4", "interface 1: class 0x03 (HID), subclass 0x01, protocol 0x02", "interface 1: endpoint 0x82: interrupt IN, wMaxPacketSize 0x000a, bInterval 1", "interface 2: class 0x03 (HID), subclass 0x00, protocol 0x00", "interface 2: endpoint 0x83: interrupt IN, wMaxPacketSize 0x0020, bInterval 1". By the register of USB IDs, `045e:0745` is "Microsoft Corp. — Nano Transceiver v1.0 for Bluetooth". Under QEMU (11.1.0, HVF, virt, `qemu-xhci` and its `usb-kbd` 0627:0001, `/tmp/tv-lotf/kbd0114.log`): "0627:0001: interface 0: class 0x03 (HID), subclass 0x01, protocol 0x01, 1 endpoint(s)", "endpoint 0x81: interrupt IN, wMaxPacketSize 0x0008, bInterval 7", "keyboard attached (0627:0001, ctrl 0, port 5, slot 1)".
+- **HDMI:** the capture stick of the PiKVM is back on its bus since about 08:47 Atlantic. Without a keyboard attached, the boot screen of tvOS (the Apple TV logo and its bar), then black: with the GPU from +95 s (`-085300.log`), with the software renderer from +165 s (`-091333.log`; the frame `pi5-boot-screen-no-keyboard-085500.jpg`); at launchd +5:52 (boot +392.9 s) launchd spawns `com.apple.IdleScreen` and the frame goes black (lit 1.35 %). With the keyboard attached, the home screen of tvOS: with the GPU at boot +112 s and still at +387 s, `IdleScreen` at +392.9 s (`-094445.log`; `pi5-home-v3d-094637.jpg`, `pi5-idle-black-095142.jpg`); with the software renderer at +160 s at the latest and still at +440 s, `IdleScreen` spawned at +419.2 s (`-100652.log`; `pi5-home-softpipe-100927.jpg`). The tiles show their coloured border and a black inside: the artwork of the apps is not drawn, as on the emulator.
+- **`HeadBoard`, read:** with `dtvsample=HeadBoard,backboardd` and `dtvmsg=HeadBoard,backboardd` (`-093341.log`, the kernel `lotf27`): 11 mach messages (6 to `runningboardd`, 4 to `PineBoard`, 1 to `apsd`), surfaces 18 to 27, its main thread in its run loop. The reference under QEMU (11.1.0, HVF, `-M virt,gic-version=3`, the software renderer, the same kernel `lotf27` and the same image, `/tmp/tv-lotf/hbref.log`): the same 11 messages (6 to pid 4, 4 to pid 5, 1 to pid 62) and the same surfaces 18 to 27.
+- **The keys of the author with the GPU, after the idle screen** (the capture `-095346.log`; the run's own capture, `-094445.log`, ended at 09:51:45): the four arrows at 09:57:25 (Up, Right, Left, Down), 760 s after the power-on of that boot (09:44:45) and after `IdleScreen` (+392.9 s). The keyboard service of the kernel handed 20 key events to its one client (`backboardd`); at the first redraw `backboardd` built a new CoreAnimation pipeline (`com.apple.coreanimation.draw.PBGRABsovXm_TcimA2Xhf_IsrcM1`) and the GPU faulted: "dtv gpu: mmu violation hub_sts=0x00000010 client=L2T (0x2e) addr=0x9e25600", then "client=L2T (0x28) addr=0xb170c00", then two "dtv gpu: render timeout". No swap followed; the HDMI signal stayed (1920x1080, 50 frames a second) on a pure black frame. L38.
+- **A key before the idle screen, with the GPU** (`lotpi8`, `-110623.log`: the kernel `lotf29`, and the keyboard self-test of the kernel, `dtvhid_test=120`, which presses Right Arrow (0x4F) six times five seconds apart, the first 120 s after `backboardd` opens the keyboard): first press at boot +182.3 s; swaps 19 to 30 follow within 1.2 s, the next presses follow, and the log holds no "dtv gpu: mmu violation" and no "render timeout". The HDMI shows the home screen drawn by the GPU with what the software renderer never showed: the wallpaper of the focused application and its large icon (Photos, then the fifth tile of the shelf with its own icon and wallpaper); the other tiles stay black (`pi5-gpu-photos-focused-110938.jpg`, `pi5-gpu-tv-focused-110932.jpg`). A press of the self-test is not a key of the keyboard: the proof of Lot B stays on the presses of the author.
+- **A simulated press after the idle screen, with the GPU: nothing at all** (`lotpi9`, `-111829.log`: the kernel `lotf29`, the renderer of the GPU, and the self-test at `dtvhid_test=400`): the idle screen is spawned at boot +396.2 s and the frame goes black (lit 1.78 %). The kernel's simulated press at +462.1 s and the five that followed (one every five seconds) reach `backboardd`: "dtv hid: key 0x07/0x4f down -> 1 client(s)", "dtv fb: backboardd notifications type 5 on"; and nothing follows: no swap, no "dtv gpu: mmu violation", no "render timeout"; the frame stays black. So with the renderer of the GPU the state after the idle screen is, on this day: one boot with a fault at the presses (the arrows of the author, `-095346.log`, 760 s after the power-on) and one boot with nothing at all at a simulated press (`lotpi9`); in neither does a key bring the picture back. No cause is derived from the two.
+- **The keys of the author with the software renderer** (the capture `-101628.log`): 10:24:04 Down (0x51), 10:24:06 Enter (0x28), 10:24:13 Esc (0x29), 10:28:43 Up (0x52), 10:28:46 Right (0x4F), 10:28:48 Down (0x51), 10:28:52 Left (0x50), and Down (0x51) held three seconds. Swaps 14 to 20 followed; no line of the GPU. The frames `pi5-after-down-enter-102436.jpg`, `pi5-after-arrows-102909.jpg` and `pi5-search-focused-103213.jpg` show the home screen scrolled to its lower rows and the tile Search focused, its label under it. No app was launched: no `UIKitApplication` spawned by launchd in the window. With the software renderer the frame did not go black at the idle screen, in two boots: the frames kept the statistics of the home screen after the swap that followed `IdleScreen`.
+- **The boot `lotpi10`, no key pressed** (`logs/uart_20261214-113044.log`: power-on 11:30:44, the kernel `lotf29`, the software renderer): "keyboard attached (045e:0745, ctrl 1, port 2, slot 1)" at +58.094 s, "hfs: mounted TVOS on device b(2, 0)" at +59.931 s, the home screen on HDMI at boot +131 s (the frame of 11:32:52, lit 63.82 %, mean 47.77). It was ended for `lotpi11`.
+- **The mouse, with patch 0115** (`lotpi11`, `logs/uart_20261214-114257.log`: power-on 11:42:57, the software renderer; the kernel `lotf31`, built 11:40:46, 10,663,320 bytes, from the XNU tree at `363e3b7`, the banner `xnu-8796.141.3-82-g363e3b7`; the main repository at `b3b3c61`). The patch: `dtv_xhci_find_boot_mouse()` and `dtv_xhci_boot_mouse_parse()` in the core; the keyboard attach configures the endpoint of the mouse in the same slot (DCI 5), sends SET_PROTOCOL(boot) and SET_IDLE(0) to its interface, queues its transfers and hands each report to the new `mouse` callback of `struct dtv_xhci_ops`; `DtvHIDMouse`, a second `IOHIDEventService` (Generic Desktop, Mouse), is fed by `dtv_hid_mouse_event()`: a relative pointer movement, one button event by button changed, a scroll event for the wheel byte when the transfer carries it. A device without a boot mouse is driven as before. The host fake: 280 checks, 0 failed (61 failed before the change). Under QEMU (11.1.0, HVF, `-M virt,gic-version=3`, `qemu-xhci` and its `usb-kbd` 0627:0001, the kernel `lotf31`, `/tmp/tv-lotf/kbd0115.log`): "keyboard attached (0627:0001, ctrl 0, port 5, slot 1)", no mouse bound for that device, and both services opened by `backboardd`. On the board: the banner of the kernel at +56.122 s; "dtv hid: DtvHIDMouse registered, 0 mouse report(s) dropped before" at +56.548 s; the walk of the three interfaces as in `lotpi7`; "dtv xhci: boot keyboard: configuration 1, interface 0, endpoint 0x81, 8 bytes, bInterval 4" and "dtv xhci: boot mouse: configuration 1, interface 1, endpoint 0x82, 10 bytes, bInterval 1" at +57.390 s; "keyboard configured, slot 1, endpoint 3" and "mouse configured, slot 1, endpoint 5" at +57.391 s; "keyboard attached (045e:0745, ctrl 1, port 2, slot 1)"; "hfs: mounted TVOS on device b(2, 0)" at +59.230 s; "dtv hid: DtvHIDMouse user client for backboardd" and "dtv hid: DtvHIDMouse open by IOHIDEventServiceUserClient -> ok, 1 client(s)" at +63.506 s, 0.087 s before "DtvHIDKeyboard user client for backboardd" (+63.593 s): `backboardd` opens the mouse first. The home screen on HDMI at boot +142 s (the frame of 11:45:19, lit 64.17 %, mean 47.73). From +162.545 s (11:45:40) the reports of the mouse: "dtv hid: mouse dx=-13 dy=30 wheel=0 buttons=0x0 -> 1 client(s)", 40 of them logged (the cap of the service's log), all movement: buttons 0x0 and wheel 0 in every one, several with dy=127 (an 8-bit delta at its maximum), arriving in batches 200 ms apart. No key and no line of a fault up to 11:51. The frame kept the statistics of the home screen: the mouse changed nothing on HDMI, and no pointer appeared. Q115 is answered in part: tvOS takes the service (`backboardd` opens it) and the reports of the mouse reach it; what tvOS does with them is not seen.
+- **The mouse, with patch 0116** (`lotpi12`, `logs/uart_20261214-115743.log`: power-on 11:57:47, the software renderer; the kernel `lotf32`, from the XNU tree at `1b2b85f`, the banner `xnu-8796.141.3-83-g1b2b85f`; the main repository at `e01a5ba`). The patch, in `DtvHIDMouse` (`iokit/Kernel/arm/hid/DtvHID.cpp`): past the cap of 40 logged reports, a report whose buttons or wheel differ from the report before is still logged, 200 times at most; no host fake covers the HID services (kernel-only code). On the board: the banner of the kernel at +56.219 s, "DtvHIDMouse registered" at +56.645 s, "boot mouse: configuration 1, interface 1, endpoint 0x82, 10 bytes, bInterval 1" and "mouse configured, slot 1, endpoint 5" at +57.488 s, "keyboard attached (045e:0745, ctrl 1, port 2, slot 1)", `backboardd`'s "DtvHIDMouse user client"; the home screen on HDMI at boot +139 s (the frame of 12:00:06, lit 64.16 %, mean 47.72). A click or a turn of the wheel past the cap is not measured at the time of this entry.
+- **What the pass does not say:** why the frame is black without a keyboard (`docs/open-questions.md`, Q113: tvOS waiting for a keyboard, or the attach failing every second); what the GPU faults on after the idle screen (Q114: with the GPU, a key does not bring the picture back there, in two boots); what tvOS does with the boot mouse of the transceiver: `backboardd` opens its service since patch 0115 and the reports of movement reach it, no pointer appears and the frame does not change; a click and a turn of the wheel past the cap of the service's log are not measured on the kernel of 0116 at the time of this entry (Q115, answered in part); the launch of an app from the keyboard, so the kill of L35 at an app's launch; the read-ahead of Q109; Lot H on the Pi 5.
+- **Lessons of the bench:** (1) the host test of the xHCI core builds the core from `patches/*.patch`, not from the tree: export the patch before trusting a green run, or set `DTV_XHCI_TREE`; (2) a `hil_tools/hil uart` capture killed on the Mac keeps its remote side on the PiKVM until its own timeout, and `/dev/ttyUSB0` stays busy: give a capture the timeout it needs, and free the port by ending that process on the PiKVM; (3) the commit of 0113 said the transceiver held a boot mouse and an HID interface as if the board had shown them: the register of USB IDs says so, the board had not. The commit was amended (`9c196a5` in the XNU tree, `e244de3` in the main one) and patch 0114 makes the kernel print what it reads; (4) the first run of the host fake caught a table of endpoint types that was wrong in the new code (3 is interrupt, 2 is control); (5) a kernel built before its commit carries the banner of the previous commit with `-dirty`: the version file of the build does not follow git, so commit first, or remove `version.c`, `version.o` and the kernel outputs to have it built again from the commit (done for 0115: first build `2713bdd-dirty`, rebuilt `g363e3b7`); (6) a `hil run` killed a few minutes before its end leaves the port busy on the PiKVM: the next run says `"BUSY <pid>"` and does not start (the first start of `lotpi9`, 11:11), so let a run end or free the port before the next one. The first three and the last two are rows of the table of dead ends below.
+- **A lesson of the close:** `make check` does not build the cross loader, and the cross compiler of this Mac (the clang of the NDK) says nothing of a read past the end of an array. A change under `bootloader/` is built by GCC before it is pushed — a copy of the tree under `/w`, then `docker run --rm -v /w:/w alpine:3.23 sh -c 'apk add --no-cache gcc make bash && cd /w && make loader BOARD=pi5 CROSS_COMPILE='` — and the job `qemu smoke` of `.github/workflows/ci.yml` is run as it is written (`tests.test_payload.make_macho()`, `tools.payload pack` without an option, `-m 2G`, the three greps). QEMU does not end on SIGALRM: start it in the background and stop it by its pid.
+- **State at the close of the session (2026-12-14, about 13:30 Atlantic):** the author had to leave and asked that the session be closed, cleaned and documented to prepare a publication (`NEXT_TASK_PI5.md`, §5). The boots after `lotpi9` hold no key of his: 0 key event in `lotpi10`, `lotpi11` and `lotpi12`, and in `lotpi11` one movement of the mouse (40 reports from 11:45:40.119 to 11:45:40.924, none with a button pressed or the wheel turned; `logs/uart_20261214-114257.log`). So the launch of an app by `Enter`, a click and a turn of the wheel (Q115) are not measured, and neither is the boot without the transceiver (Q113, §7.7). The bench was left neutral at 12:17:25, booted once more at 13:03:25 for the loader (`lotpi13`, `logs/uart_20261214-130325.log`: the kernel `lotf32` boots with the image that refuses a base outside RAM, "payload valid" at +54.841 s, the keyboard attached at +58.053 s), and left neutral again at 13:06:57 (the Pi off, the TFTP root empty, `./hil_tools/hil setup --check` PASS); the SSD and the transceiver stay on the board, his to move. The temporary boot sets and the old tree of `/tmp/tv-lotf` were removed (the free space of the disk: 25 to 33 GiB); the evidence is kept outside the repository, under `notes-loth/` (`frames-42/`, `scripts-42/`, `boot-sets/netboot-0116soft/`, `tv-lotf-archive/`), and the UART logs stay in `logs/`. Two commits of the loader close the session. `e00581c`: the `name_equal()` of the loader read one byte past the end of a name, which broke the jobs `bootloader` and `qemu smoke` of the upstream's CI on its PR #13 and PR #14. `3f6d2ad`: the job `qemu smoke` boots the loader of `virt` with a payload packed for the Pi 5, whose base is outside the RAM of that machine; the loader copied the ADT there, walked what it read back and faulted; `fdt_base_in_ram()` refuses such a base before anything is written, and the loader says "payload valid" (`CHANGELOG.md`; `docs/facts.md`, the last section). The two sit on a branch of their own over the public head `f6bd7b0`, `pr13/ci-loader` (`417b199`, `ab34f61`): built by GCC 15.2.0 on linux/arm64 for the four boards, and 3 lines of 3 in the job `qemu smoke` of the CI, run as it is written. Nothing is pushed.
+
 ## Dead ends (do not retry)
 
 | Idea | Why not |
@@ -2713,6 +3552,8 @@ failing on what it removed as expected, the EEPROM untouched). Handed back to th
 | Apply `BOOT_ORDER` without an OS on the Pi 5 | `rpi-eeprom-config` needs a running Linux; `rpiboot`/OTG need cables that are not connected. |
 | `rpi-eeprom-config -a boot.conf` with no image argument | It flashes the *latest* EEPROM image of the installed package: a firmware update if that package is newer than `086b83e3`. Pass the image of the installed release, or check first. |
 | Put `pieeprom.bin`, `recovery.bin`, `boot.conf` on the TFTP root | The bootloader would rewrite its EEPROM from them. Pi 5 firmware and armstub live in the EEPROM; the TFTP tree needs only `config.txt`, the loader and the DTB. |
+| `options CONFIG_AUDIT` in `config/MASTER.arm64.bcm2712` | Tried on 2026-12-10: the configuration tool of this tree ignores it, the generated `config_audit.h` stays 0 and `setaudit_addr` stays `nosys()`; the MacOSX platform configuration is the one that has the audit subsystem, so the stand-ins 0086/0087 are patches, not options. |
+| Rebuilding after a debug edit and reading only `\| tail` | Cost half a day: the build had failed on a missing include, `tail` showed the prelink output, and two runs measured a stale kernel. `scripts/build-xnu.sh` exits non-zero; check it. |
 | `make fetch-dtb` | Was broken: upstream blob pin stale on 2026-12-05 (`8a2e69fd…` ≠ `30c8179…`). Fixed in `f0657da` (pinned commit); compare the firmware DTB with the card's own when the card is back. |
 | Commit `mkdocs.yml` with the stock `check-yaml` hook | The hook cannot build mkdocs-material's `!!python/name:` tag (line 39, upstream). Hook set to syntax-only in `7955598`. |
 | `make qemu BOARD=<board>` before `45f0eb2` | The `BOARD` value was dropped: every board ran the `raspi4b` machine. |
@@ -2736,6 +3577,8 @@ failing on what it removed as expected, the EEPROM untouched). Handed back to th
 | Judge a typed text by `--expect` alone | The console of the kernel echoes what was typed, so the text comes back even when no program answers: expect a line only the program prints (`argv[2] = on`, `5 children exited`). |
 | `start4.elf` and `fixup4.dat` on the TFTP root, with `kernel=kernel8.img` | Never requested: the EEPROM bootloader starts the kernel itself and sets its own framebuffer. Not a dead end for the display (that framebuffer is live), one for the mailbox. |
 | Read `pas de signal` from `hil-screen` as "nothing on HDMI" | It is said of any all-black frame; the bootloader's framebuffer was there, black. |
+| Read `hdmi: signal` in the summary of a run on the board as a frame of the Pi 5 | From the boot of the PiKVM of 2026-12-10 10:06 UTC its capture stick (`345f:2130`) was off the USB bus: `ustreamer` was offline, refused its snapshot (HTTP 503) and drew `< NO LIVE VIDEO >`, lit at 1.78 %, which `hil-screen` counted. Fifteen captures said `signal` over it (2026-12-11 to 2026-12-14), the last with the stick's absence unseen. Since cycle 41 the tool reads `/api/streamer` first; before a pass that needs HDMI, `lsusb` on the PiKVM must name the stick, and a capture of 49,359 bytes is the placeholder. |
+| Judge a frame of the board by the `hdmi:` line of `hil run` | A frame is proved by the JPEG opened and described, statistics and what it shows, of the same boot as the log; a line of a tool is not a frame. |
 | `hil run` without `hil setup` first | `hil run` neither installs nor starts the netboot service. Without it the DHCP has no answer, the firmware waits 45 s and boots the SD card. After a session left neutral: `hil setup`, then `hil run`. |
 | Type a command on the serial line without its carriage return | `hil-uart --send` writes what it is given: `\r` is Enter and nothing adds it. The echo comes, no line is run, and the capture writes a line without its end only when it ends. Read the `>> sent` marker of the capture before reading a silence (two boots, 16:27 and 17:58) |
 | Print from the poll of the kernel with `printf` | `serial_keyboard_poll()` runs as a thread continuation with the interrupts masked: `console_io_allowed()` panics, "Console I/O from interrupt-disabled context" (`logs/uart_20261206-180428.log`). To say something from there, write the UART itself |
@@ -2770,6 +3613,30 @@ failing on what it removed as expected, the EEPROM untouched). Handed back to th
 | Name a process for the sampler of 0060 by the name `launchd` prints | `dtvsample` is compared with the name of the kernel, 16 characters at most: `com.apple.datamigrator` is `com.apple.datami`, `com.apple.migrationpluginwrapper` is `com.apple.migrat`. Nothing is sampled, and nothing says so |
 | Give `hdiutil attach` a live copy of a root | It fails with "no mountable file system" when the copy came from `dd` (above). A copy read with `pread` mounts, and macOS replays its journal on it |
 | Find the files a guest wrote with `-newermt '1970-01-01'` | The clock of the guest starts at midnight UTC and the Mac is four hours behind Atlantic time: the bound excludes them. `-newermt '1969-12-31'` |
+| Leave a guest under TCG to its timeout without waiting on it (Lots 0 and A, 2026-12-13, started at 15:18 and 15:52) | Two guests ran five hours and a half on the Mac, unnoticed, while Lots B to G were measured beside them. None of those measures is a rate; the three rates of Lot F taken before 21:16 say so in `docs/facts.md`. `wait` on the boot script; and before a measure, `pgrep -f qemu-system-aarch64`, then the `mem-path` of each guest, which says whose it is |
+| `nc` from the PiKVM to `/bin/dtv-nettest` (2026-12-13, 21:55) | There is no `nc` on the PiKVM (`failed to run command 'nc'`). The block goes through `python3` there, a socket fed with the standard input of the SSH call (`hilkit.ssh.pikvm(..., stdin=...)`); and the UART capture has to be a live one (`hil-uart --timeout 30 --stop-on 'dtv-nettest: OK'`), for `hil run` has ended its own at its timeout |
+| Type the keys of a navigation proof a fixed number of seconds after `HeadBoard` is running (boots `lotf8` and `lotf10`, 2026-12-13) | On a root read over USB the dashboard takes half a minute more to be drawn: the keys reach a screen that is not ready, and the watchdogs answer instead of the interface (L35). Wait for the frame with `tools.qemufb read`; and `scripts/qemu-key.sh` finds its socket through `TVOS_WORK`, which must be exported to the caller as well as to the boot script |
+| Wait for a transfer of the xHCI driver with `IODelay()` | It blocks on this kernel: `cpu_idle_latency` is 0, so `ml_delay_should_spin()` answers no, and a poll of ten microseconds costs a timer interrupt and two changes of context. Under QEMU 11.1.0 (`hvf`), a boot from the USB disk: 38,001 to 45,133 timer interrupts on CPU 0 in the first thirty seconds. Patch 0112 spins on the clock: 2,357 to 3,005 (`docs/facts.md`, "The root on USB, read"). The boot is no shorter |
+| Cut the cost of the root on USB under QEMU with larger commands | `lotf22`: commands of 1 MiB, 5 % fewer of them, no time gained. `lotf23`, `lotf25`, `lotf26`: a read-ahead of segments of 256 KiB and 128 KiB asks the device 3.6 to 7.7 times less, and `HeadBoard` is launched at 83 s and 102 s instead of 67 s, the longest read 527 ms instead of 41 ms. On that bench a transfer costs what it carries. The code is beside the IPSW, in `notes-lotf/read-ahead/`, outside the repository; on the Pi 5 it is Q109 |
+| Read the kill of the scene watchdog on a USB root as the work of the mount shim, the keybag file or `no-effaceable-storage` | Said to the author twice on 2026-12-13 before the boots that separate them. An image with none of the three is killed as the others are (`lotf16` is the one boot of sixteen without a kill; `lotf24` to `lotf26`, on the image of Lot G, are killed too, and `lotf28` on the image of the recipe without the property). The kill follows the root being on USB under the bench; its trigger is not identified (L35) |
+| Parse `info blockstats` of QEMU 11.1.0 as `key=value`, and count the commands of the guest with it | It prints a table (`usbdisk: idle_time_ns=…`, then `Read: bytes operations total_time_ns merged`). And `rd_ops` counts the requests of the block layer, not the commands of the guest: a command of 256 KiB of the guest is two of them (`lotf23`: 5,519 segments, 11,030 requests) |
+| A job of ours whose program is `/bin/sh`, on tvOS 16.6 (2026-12-14, `loth4`) | The root has no shell: `/bin` holds `df` and `ps`. `xpcproxy` says `Could not find and/or execute program specified by service: 2: No such file or directory: /bin/sh`. Give the job a program that exists, or one of ours |
+| Mount a root carved out of the RAM file with `mount -t hfs -o ro` (2026-12-14, `loth4`) | `Invalid argument`: the guest was killed with the volume mounted. `hdiutil attach -readwrite -nobrowse -owners off -mountpoint DIR` mounts it, as `scripts/mktvosroot-bench.sh` does |
+| A job of ours whose program `exec`s another program, to run it late (2026-12-14, `loth6`, `loth7`) | launchd logs `domain exec event` at the `exec` and ends the job two seconds later (`exited due to exit(0)`); the output file stays empty. A `StartInterval` on the job runs the program late (`loth8`) |
+| Detach the images of a session from `hdiutil info` with a window of lines above each path of its own (2026-12-14, 01:20) | `grep -B8` on the image-path reaches the devices of the entries printed before, which are not the session's: `disk26` was ejected that way, and what it was was not found (the log of the system says nothing). Parse each block from its `image-path` to the next rule, and detach the device of that block only |
+| Ask the code of MobileInstallation from a process of ours (`[MIDaemonConfiguration sharedInstance]`, `-[MIBundle isPlaceholder]`, the installer of `LSApplicationWorkspace`; 2026-12-14, `loth15` to `loth21`) | The process ends: `exit reason (namespace: 18 code: 0x2) - OS_REASON_LIBSYSTEM`, `Failed to execute lookup query for daemon container`. `launchd` says it; the file of the job keeps what was printed before. That code runs in a daemon with a container of its own; ask it from a process that has none and it ends the process |
+| Give a block to a private selector without reading its type first (2026-12-14) | `types_of` reads the encoding from the class, from the signature or from the forwarding target, and the call is made only on the types named: `+[MIBundle initWithBundleURL:error:]` is an instance method (`unrecognized selector sent to class`, `loth18`), and a job written with the action in the place of the delay runs nothing (`loth20`) |
+| Stop a boot with `pkill -f` on its script (2026-12-14, 03:01) | The script dies and its guest stays, on the same `ram.img`, its log and its monitor as the next boot: two guests wrote one memory file for twenty seconds. Kill the guest by its serial file (`ps -o command= -p PID` names it), make sure none is left (`pgrep -f qemu-system-aarch64`), and copy the image again before the next boot |
+| Ask a class method through `class_respondsToSelector` on the class (2026-12-14, `loth27`) | The function looks for a method of the instances: the helper of the tree answered `LaunchServices is not reached` on the root, and the boot had twelve tiles. The question goes to the metaclass, `object_getClass(workspaceClass)`. A new instrument is booted before it is written as lifted: it was, in `loth28` |
+| Name the icon of an app by the folder of its brand assets (2026-12-14, `loth24`, `loth25`) | The catalog has no rendition of that name: the shell drew its placeholder grid, and drew the top shelf image. `CFBundlePrimaryIcon` names a stack, as `App Icon - Small` does in the apps of Apple's; `xcrun assetutil --info` lists the stacks of a catalog |
+| Launch an app without a launch screen (2026-12-14, `loth24`) | FrontBoard spawned it, `job state = running`, and nothing was drawn for 70 s; with `LaunchScreen.storyboardc` in the bundle the content came (`loth25`). `ibtool` takes the type of the launch screen of Xcode's template (`com.apple.InterfaceBuilder.AppleTV.Storyboard`, `launchScreen="YES"`) and the SDK from `SDKROOT` in the environment |
+| Judge a frame by its statistics alone (2026-12-14, `loth25`, `loth28`) | The launch screen of `HelloTV` has the colour of the app: at +9 s one colour is the launch screen, at +13 s 128 colours with the mean red 14.03 green 140.49 blue 64.82 is the app. A frame is viewed before it is called the content of the app |
+| Edit the judging images by hand before the steps exist (2026-12-14, `loth24` to `loth27`) | Four boots on images edited by hand, then the boot of the steps (`loth28`) found the helper of the tree did not ask (`loth27`). The step comes first, and the boot judges the step |
+| Trust a green run of the host test of the xHCI core before its patch is exported (2026-12-14, patch 0113) | `tests/dtv_xhci_host.c` builds the core from `patches/*.patch`, not from the tree: a change made in `third_party/xnu` and not exported is not what the test ran, and a green run says nothing of it. Export the patch (`git format-patch`) before trusting a green run, or set `DTV_XHCI_TREE=third_party/xnu` |
+| Kill a `hil_tools/hil uart` capture on the Mac before its own timeout (2026-12-14) | Its remote side stays on the PiKVM until its own timeout, and `/dev/ttyUSB0` stays busy. Give a capture the timeout it needs, and free the port by ending that process on the PiKVM |
+| Write in a commit what a device holds, from the register of USB IDs (2026-12-14, the commit of 0113) | The register names `045e:0745` and says nothing of what the board reads of it. The commit said the transceiver held a boot mouse and an HID interface as if the board had shown them; the board had shown its boot keyboard alone (L13). The commit was amended (`9c196a5` in the XNU tree, `e244de3` in the main one), and patch 0114 makes the kernel print what it reads: the three interfaces are read on the board since (`logs/uart_20261214-104013.log`) |
+| Build a kernel before its commit (2026-12-14, patch 0115) | The kernel carries the banner of the previous commit with `-dirty`: the version file of the build does not follow git. Commit first, or remove `version.c`, `version.o` and the kernel outputs to have it built again from the commit. Done for 0115: first build `2713bdd-dirty`, rebuilt `g363e3b7` (the kernel `lotf31`) |
+| Kill a `hil run` a few minutes before its end (2026-12-14) | The port stays busy on the PiKVM: the next run says `"BUSY <pid>"` and does not start (the first start of `lotpi9`, 11:11). Let a run end, or free the port, before the next one |
 
 ## Open questions raised on the bench
 

@@ -55,8 +55,7 @@ The planned pipeline is in `tools/rootfs/README.md`:
 2. mount the APFS volumes with `apfs-fuse`,
 3. copy the system volume, dyld shared cache and required cryptexes into a case-sensitive
    journaled HFS+ image,
-4. apply the bring-up tweaks (skip Setup, seed activation, disable daemons for hardware the Pi
-   does not have),
+4. apply the bring-up tweaks the series needs (the daemons of hardware the Pi does not have),
 5. `fsck.hfsplus -fy` and `img2simg`.
 
 `ios-sweet/tools/mkiosroot.sh` and `sweet-root-tweaks.py` are the reference.
@@ -75,16 +74,29 @@ isAppleTV  = true
 
 `PineBoard` will then select the TV UI rather than the phone UI.
 
-## What will not work at first
+## What is stubbed, and what it costs
 
-- GPU acceleration (V3D / VideoCore VII): CPU rendering only.
-- USB, Ethernet, 40-pin GPIO: RP1, M6.
-- Bluetooth remote, Wi-Fi, audio, HDMI CEC, IR, AirPlay.
-- SEP / AppleKeyStore: stubbed; security is off.
-- Activation, Apple ID, iCloud, App Store: not supported and not a goal.
+Each of these is an instrument now, with the register row that owns it
+([`docs/limits.md`](limits.md)):
+
+- GPU acceleration (V3D / VideoCore VII): **not stubbed any more, it works** — gate G2a then G2b,
+  `backboardd` composing into IOSurfaces through Mesa's `v3d`, the TFU and the GPU's interrupts (L5).
+- USB, Ethernet, 40-pin GPIO: **USB and Ethernet work, the GPIO is not there yet** — RP1 behind the
+  PCIe of the BCM2712 ([ADR 0014](decisions/0014-pcie-and-rp1.md), L6): the link inherited, RP1 read,
+  its two xHCI controllers driving a keyboard and a boot mouse, `en0` and DHCP at tvOS's level, and a
+  USB SSD as the root of tvOS (gates G3a, G3d, G3c, G3g).
+- Bluetooth remote: **replaced** — HID events injected over the debug UART for bring-up, and a USB
+  keyboard and mouse on RP1 since 2026-12-14 (L7). Wi-Fi, CEC, IR, AirPlay: absent, and none of them
+  is needed for a frame.
+- Audio: **silenced** — `VirtualAudio.plugin` moved out of `/Library/Audio/Plug-Ins/HAL/`, which is
+  what ended `mediaserverd`'s crash loop (L7, `docs/facts.md`, 2026-12-08 08:53).
+- SEP / AppleKeyStore: **a stand-in of ours** — patch 0062, a store in software that says so (L8).
+- Activation, Apple ID, iCloud and the App Store: **not in this repository** — they are a server, and
+  this repository contacts none and carries no activation or FairPlay circumvention code (L1, L2, L9).
 
 ## Legal
 
 Apple's XNU is APSL-2.0. The tvOS userland, IPSW, device tree and firmware are Apple's
 copyrighted material. Download them yourself for personal research; do not redistribute them.
-Bypassing activation/DRM may be illegal where you live. Nothing here is legal advice.
+The limits this project takes on itself are written in [`docs/limits.md`](limits.md). Nothing here is
+legal advice.

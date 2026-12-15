@@ -153,9 +153,9 @@ Verdicts: **port** = take the change for our `BCM2712` kernel, re-guarded; **ada
 | 0072 | sweet-usb-probe | `bsd/conf/files`, `bsd/dev/{sweet_ufs.c,sweet_usb.c}` | 4937 | Read-only probe of the DWC3 controller and its clocks, as the bootloader left them. | skip: Qualcomm USB |
 | 0073 | sweet-usb-device-ep0 | `bsd/dev/sweet_usb.c` | 13550 | USB device mode with endpoint 0 only (polled event buffer, the control-transfer state machine), enough to be enumerated. | skip: Qualcomm USB |
 | 0074 | sweet-usb-vbus-override | `bsd/dev/sweet_usb.c` | 1671 | Forces the VBUS session in the Qualcomm wrapper so that the controller connects. | skip: Qualcomm USB |
-| 0075 | sweet-usb-ecm | `bsd/dev/sweet_usb.c` | 14942 | CDC-ECM function and a kernel Ethernet interface `ue0` with 192.168.7.2/24 set from the kernel. | skip: Qualcomm USB |
+| 0075 | sweet-usb-ecm | `bsd/dev/sweet_usb.c` | 14942 | CDC-ECM function and a kernel Ethernet interface `ue0` with 198.51.100.2/24 set from the kernel. | skip: Qualcomm USB |
 | 0076 | sweet-usb-rx-mbuf | `bsd/dev/sweet_usb.c` | 1085 | Received frames go into one cluster mbuf (a zero-length first mbuf panicked). | skip: Qualcomm USB |
-| 0077 | sweet-usb-live-log | `bsd/dev/{sweet_ufs.c,sweet_usb.c}` | 2954 | Streams the console ring as UDP datagrams to 192.168.7.1:5140 every 100 ms. | skip: we have serial |
+| 0077 | sweet-usb-live-log | `bsd/dev/{sweet_ufs.c,sweet_usb.c}` | 2954 | Streams the console ring as UDP datagrams to 198.51.100.1:5140 every 100 ms. | skip: we have serial |
 | 0078 | sweet-smp-8-cores | `pexpert/pexpert/arm64/SWEET.h`, `iokit/Kernel/arm/SweetCPU.cpp`, `osfmk/arm64/machine_routines.c` | 2080 | Raises the SMP limit to the eight cores of the phone (MPIDR Aff1 0x000 to 0x700). | adapt: four cores here |
 | 0079 | sweet-display-power | `iokit/Kernel/arm/SweetFramebuffer.cpp` | 2939 | Selector 12 `RequestPowerChange`: display off fades the panel to black over six vsyncs. | adapt: with 0046 |
 | 0080 | sweet-net-trace | `bsd/net/rtsock.c`, `bsd/netinet/in.c` | 2087 | Logs which process adds, deletes or changes IPv4 routes and addresses. | skip: network debug |
@@ -218,7 +218,6 @@ tools/mkiosroot.sh OS.dmg SystemOS.dmg AppOS.dmg ios16-root.img 16G
 - It hard-links the shared cache of the SystemOS volume (`/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`, 44 files in the diary) into `/System/Library/Caches/com.apple.dyld/`, because dyld at `ignition_level=1` searches only there.
 - It hard-links every cryptex file with no counterpart in the OS root (19 in the diary, `libobjc-trampolines.dylib` among them), copying the symlinks, which Linux `hfsplus` cannot hard-link.
 - It creates the stores of logd: `/private/var/db/diagnostics` (272:272, 0751), `/private/var/db/uuidtext` and `/private/var/db/diagnostics/timesync` (272:272, 0755), each with a `.migrated` file (272:272, 0644).
-- It creates `/private/var/keybags` (0700, root) and `systembag.kb` (0600, root), an XML plist whose only key is `KeyBagKeys`, with the data `U1dFRVQ=`.
 - It unmounts, runs `fsck.hfsplus -f -y` (Linux decomposes some non-ASCII names differently from Apple) and `fsck.hfsplus -f -n`.
 - For tvOS: the mechanism carries over; the arguments depend on 4.1, and the cache hard links depend on where the cache lives.
 - Their layout also satisfies the rule our kernel applies to the shared cache (section 2): the cache sits on the same volume as `/`, which is the process's root (inferred from the guards, not tested).
@@ -247,14 +246,8 @@ sudo umount /mnt/iosroot
 | Panic keys | `/System/Library/xpc/launchd.plist` | renames `_PanicOnCrash` to `_PanicOnCrasX` in every job of `LaunchDaemons` | a crashing daemon must not panic the system; seven keys on iOS: containermanagerd, usermanagerd, lockdownd, remoted, trustd, remotepairingdeviced and, unconditionally, watchdogd | carries over; the count is to be read from the tvOS plist |
 | Baseband | same file | deletes the jobs whose `Label` is `com.apple.CommCenter` | without a baseband CommCenter crash-loops and Setup blocks on its CoreTelephony call | carries over; the Pi has no baseband either, and the script removes nothing if the label is absent |
 | Containers | `/private/var/containers/{Bundle,Data/System,Shared/SystemGroup,Temp}` | creates them 0755, owner 33 for `Bundle` and 0 for the others | on a real device they live on the data volume; containermanagerd answered NULL without them | carries over (inferred: same userland generation) |
-| Activation | `Library/internal/data_ark.plist` in the container of `com.apple.mobileactivationd`, found by its metadata plist | `-ActivationState Activated`, `-BrickState False`, `-BuildVersion`, `-ProductVersion`, `-DataMigrationCompleted True`, `-PreSydroDataMigrationCompleted True` | seeds the state; "Activated" itself comes from the Hactivation branch of section 5 | carries over with `-BuildVersion 20M73`; the script warns and skips if tvOS has no such container |
 | Audio | `Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin` | moves it to `HAL.disabled` | mediaserverd faulted in it: no default virtual audio device without hardware | check that tvOS ships the plug-in |
 | MediaToolbox | `System/Library/Frameworks/MediaToolbox.framework/*/SubServerConfiguration.plist` | `StartRecorderServer` false (XML plist, owner and mode kept) | a camera filter prewarm calls a NULL OpenGL function; mediaserverd crash-loops | check that tvOS has the file |
-| Migration | `com.apple.migration.plist` | `LastSystemVersion` = the build; `DMUserDataDisposition` = {`SyntheticDidUpgrade` false, `buildVersion`} | DataMigration ran for more than an hour on every boot | carries over with `20M73` if tvOS has datamigrator |
-| FrontBoard | `com.apple.springboard.plist` | `BKNoWatchdogs` true; `FBLaunchWatchdogExceptions` = {`com.apple.purplebuddy`: 100}; `MCForceShowCloudConfigurationUI` false | the scene-create watchdog killed Setup | tvOS runs HeadBoard and PineBoard instead of SpringBoard ([tvOS notes](../tvos.md)); whether the keys apply is inferred |
-| Setup | `com.apple.purplebuddy.plist` | `SetupDone` and `SetupFinishedAllSteps` true, `SetupVersion` 11, `daemonizeNeedsToRun` false | skips Setup | check whether tvOS 16.6 has Setup at all |
-| Setup helpers | `com.apple.purplebuddy.notbackedup.plist` | seven `ShouldRun*MiniBuddy` keys and `SilentICDPUpgrade` false | goes with the skip | same |
-| Cloud configuration | `com.apple.managedconfiguration.notbackedup.plist` | `LockdownActivationIndicatesCloudConfigurationAvailable` false | no cloud-configuration UI | check that tvOS reads it |
 
 `tools/patch-launchd-plist.py IN.plist OUT.plist LABEL...` is the older tool: it renames the panic keys, and gives the listed jobs `StandardOutPath` and `StandardErrorPath` `/dev/console` with `OS_ACTIVITY_DT_MODE=YES` and `CFLOG_FORCE_STDERR=1` in their environment.
 Do not use its console redirection for `backboardd` or `SpringBoard`: the diary shows that a job pointed at `/dev/console` then fails to launch (`posix_spawn ... error 0xd`, "Permission denied"), which they found with image v8 and undid by renaming the two keys to `...PatX`.
@@ -307,11 +300,10 @@ python3 tools/mkpayload.py xnu/out/kernel.development.sweet shim/out/sweet.adt s
 ### 4.8 Not established
 
 - Whether tvOS 16.6 has cryptexes at all, where its shared cache is, and whether its `launchd.plist` carries the labels, the panic keys and the daemons the tweaks name.
-- Whether `MobileGestalt` of tvOS takes the Hactivation branch from the same `/chosen` properties; whether tvOS has a Setup app; whether HeadBoard reads the `BKNoWatchdogs` keys.
+- Whether `MobileGestalt` of tvOS reads the same `/chosen` properties; whether tvOS has a Setup app; whether HeadBoard reads the watchdog keys they seed.
 
-A rule before that one: `AGENTS.md` forbids activation circumvention.
-What ios-sweet calls its Hactivation, a device marked activated on its own with no Apple server involved, is written here as what they do; it is not ported.
-If tvOS on the Pi stops at its setup for want of activation, the question goes to Anthony with what the logs say (Q40 of `../open-questions.md`).
+A rule before that one: this repository carries no activation circumvention (`AGENTS.md`, ADR 0010).
+What the other projects do about the activation state of a device is theirs; none of it is ported here, and what the boot asks is written down as a question (`../open-questions.md`, Q40).
 - Whether the bench Mac can build the HFS+ image at all; their pipeline is Linux.
 
 ## 5. The ADT their userland needs
@@ -331,10 +323,9 @@ If tvOS on the Pi stops at its setup for want of activation, the question goes t
 | `/chosen` | `crypto-hash-method` = `sha2-384` | cryptexd (libimg4) aborts "failed to get crypto algorithm" | kernel at their 0042 |
 | `/chosen` | `display-scale` = 3 | MobileGestalt's main-screen scale; at 0 SpringBoard rejects its display mode | kernel at their 0053 |
 | `/chosen` | `unique-chip-id` = `0x5357454554000001`, `chip-id` = `0x8015` | `IOPlatformUUID`; without it no ByHost preference, and DataMigration never records completion | kernel at their 0056 |
-| `/chosen` | `certificate-production-status` 0, `effective-production-status-ap` 0, `certificate-security-mode` 1, `effective-security-mode-sep` 1 | MobileGestalt; mobileactivationd takes its "Hactivation" branch | kernel at their 0069 |
 | `/chosen/asmb` | `lp-sip0` = `0x6f`, `lp-sip1` = 1 | SIP local policy, relaxed; let dyld map the shared cache | kernel at their 0031; not needed on ours (inferred) |
 | `/chosen/memory-map` | `RAMDisk` = `<phys, size>` (added by `mkpayload.py --ramdisk`) | `IOFindBSDRoot`, with `rd=md0` | their 0021 |
-| `/defaults` | the node must exist; `no-effaceable-storage` = 1 | `pmap` asserts after it looks for `/defaults`; keybagd then reads `systembag.kb` as a plain plist | ADT; their 0038 |
+| `/defaults` | the node must exist; `no-effaceable-storage` = 1 | `pmap` asserts after it looks for `/defaults` | ADT; their 0038 |
 | `/cpus/cpuN` | `device_type` `cpu`; `compatible` `qcom,kryo470`, `ARM,v8`; `reg` = the MPIDR; `cpu-id`, `cluster-id`, `cluster-type` 0, `die-cluster-id`, `cluster-core-id`, `l2-cache-id`, `l3-cache-id`; `state`; `timebase-frequency` and five more frequencies | `ml_parse_cpu_topology`; the `IOCPU` driver matches `qcom,kryo470` | their 0018, 0065, 0078 |
 | `/arm-io` | `device_type` `sweet-io`; `compatible` `sweet-io`, `arm-io`; `ranges` with parent address `0x01000000` | the parent address must not be 0, or `serial_init` gives up; 0046 publishes the children as nubs | ADT; their 0046 |
 | `/arm-io/gic` | `compatible` `arm,gic-v3`; `interrupt-controller`; `virtual-timer-intid` 19 (27 under QEMU) | the GIC init of their 0004 and 0017 | their 0017 |
@@ -381,7 +372,7 @@ The panel geometry itself comes from `boot_args` (`PE_current_console()` in thei
 22. Same day, 0036: launchd refused its boot tasks ("not a platform binary"): `csops` needs `CS_SIGNED`; fix, their 0036. **Open**.
 23. Same day: `/sbin/mount -P 1` needs `/chosen/boot-manifest-hash`; fix in the tree. **Open**.
 24. Same day, 0037: `mount` failed on `bindfs`; fix in the configuration. Not ours: we have `BINDFS`.
-25. Same day, 0038: keybagd's "FATAL KEYBAG ERROR" and a reboot with no restart path; fix, their 0038, `/defaults/no-effaceable-storage` and `systembag.kb`. **Open**.
+25. Same day, 0038: keybagd's "FATAL KEYBAG ERROR" and a reboot with no restart path. **Open**.
 26. Same day, 0039: `launchd_cache_loader` wrote a 2.7 GB core; fix, cores off. Not ours: `SECURE_KERNEL`.
 27. Same day: `launchd_cache_loader` aborts, "Unable to find AMFI"; fix, `launchd_unsecure_cache=1`. **Open**: they never wrote the real AMFI user client (selector 6 trusts a cdhash).
 28. Same day, 0040: `watchdogd` exits when no `IOWatchdog` service exists, and its panic key stops the system; fix, their 0040. **Open**.
@@ -407,12 +398,12 @@ The panel geometry itself comes from `boot_args` (`PE_current_console()` in thei
 45. 2026-10-18, 0058: no HID service, so backboardd's event system had nothing to open; fix, Apple's IOHIDFamily user client over their own services. **Open**: our planned 0047.
 46. Same day, 0059: the device thought it was an iPod with a Home button; fix, the identity of section 5 and a reflash to clear MobileGestalt's cache. **Open**.
 47. Same day, 0060 and 0062: the touch controller stayed dark until an RPMh vote powered its rail; the battery icon was empty until `IOPMPowerSource`. Not ours.
-48. Same day, v13: Setup killed by the scene-create watchdog while blocked on CommCenter; fix, the jobs removed and `BKNoWatchdogs`. **Open**.
+48. Same day, v13: Setup killed by the scene-create watchdog while blocked on CommCenter. **Open**.
 49. Same day, 0061: UIKit has no status bar for 360x800 points; fix, present the iPhone X panel. **Open**: the same trick with a tvOS size.
 50. Same day, 0064: SpringBoard "Failed to create work interval"; fix, `PRIV_WORK_INTERVAL` granted. **Open**.
 51. Same day, 0065: a minute of input latency on one core; fix, SMP through PSCI. **Open**: ours 0038, and [Q13](../open-questions.md) on whether the Pi 5 firmware answers `CPU_ON`.
 52. Same day, 0067 to 0069: text over the GUI; a backboardd crash on a surface looked up twice; a log flush every second; three small fixes. **Open**, with 0046.
-53. 2026-10-18 15:30 local: the home screen, on image v14 (Setup skipped, the data ark seeded, `StartRecorderServer` off) with the Hactivation branch chosen by the tree.
+53. 2026-10-18 15:30 local: the home screen, on image v14 (`StartRecorderServer` off).
 54. Same day, 0070: SpringBoard killed by SIGSYS in `pid_hibernate` when an app left the foreground. Not ours: the syscall exists.
 55. Same day, 0071: no way to leave an app; fix, the edge flag on touches. Not ours.
 56. Same day, 0072 to 0077: USB device mode, then CDC-ECM networking and a live log over it. Not ours; the serial line and the Ethernet stand in.

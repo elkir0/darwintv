@@ -25,13 +25,13 @@ fact to `docs/facts.md` with a confidence level and close the item here.
 |---|---|---|---|
 | Q11 | Should the first interrupt path be `pe_gicv2.c` or the IOKit `BCM2712InterruptController`? | GIC/timer is the hardest early driver; the prior-art branch chose IOKit | Start with `pe_gicv2.c` for timer/console (ADR 0009), then evaluate the IOKit driver for SPI/userland. **The pexpert path is in (patch 0021: the timer, as an IRQ, under QEMU); the IOKit controller remains to be done for the SPIs** |
 | Q12 | Is GIC INTID 27 (DT PPI 11) the virtual timer on the Pi 5? | XNU's rtclock needs it | Read `GICD_ISENABLER`/timer; test timer ticks; verify `CNTFRQ_EL0`. **Under QEMU, yes: deadlines of 10 and 20 ms are served on time (2026-12-05). On the Pi 5: see Q33** |
-| Q13 | Does PSCI `CPU_ON` work through the Pi 5 TF-A? | SMP is deferred, but needed later | `smc` call test from the loader; start secondary cores **2026-12-06:** xnu-on-pi starts the secondary CPUs of the Pi 5 through PSCI, from a trampoline its loader installs (the same notes, the commits `2699f75` to `f41618e`). A fact of their board: a lead for ours until the bench shows it. |
+| Q13 | Does PSCI `CPU_ON` work through the Pi 5 TF-A? **Closed 2026-12-08: yes.** With `cpus=4` the kernel's `DtvCPU` (step 1e) starts the cores at MPIDR `0x100`, `0x200` and `0x300` by `smc` (`0xC4000003`), each call answering 0 (`logs/uart_20261208-221402.log`, `-222653.log`; `docs/facts.md`, "PSCI CPU_ON on the board"). | SMP is deferred, but needed later | `smc` call test from the loader; start secondary cores **2026-12-06:** xnu-on-pi starts the secondary CPUs of the Pi 5 through PSCI, from a trampoline its loader installs (the same notes, the commits `2699f75` to `f41618e`). A fact of their board: a lead for ours until the bench shows it. |
 | Q14 | Does the PL011 console work on the Pi 5 with the firmware's divisor? | The console is the primary debug channel | **Under QEMU `virt`, yes (patch 0014, 2026-12-05).** On the Pi 5: serial banner; test RX |
 | Q15 | What is the correct `arm-io/ranges` and `soc` base for the ADT? | The serial/GIC nodes are offsets from it | **The rule is settled (2026-12-05): XNU adds the parent address of `/arm-io` (second word of `ranges`) to every `reg`; `docs/facts.md`, "SoC base".** On the Pi 5: `0x107c000000` from the DTS, confirmed by the banner on the UART |
 | Q16 | Which of the two Linux SD behaviours does the Pi 5 SD slot need? **Partly answered 2026-12-06:** `cfg` is the second `reg` region of `sdio1`, `0x10_00fff400` (0x200); `busisol` and `lcpll` were `reg-names` of the `rpi-6.6.y` node and are gone from the branch that built the firmware DTB (`lcpll` survives only in the SD Express path, which the Pi 5 tree cannot reach); the driver is `sdhci-brcmstb.c`, not `sdhci-of-dwcmshc.c`; it writes four `cfg` registers (`docs/research/2026-12-06-pi5-storage-pcie-rp1.md`, sections 6.2 and 6.6) | The microSD root depends on it | On hardware, with the SDHCI patches (0049 and 0050: the row 0049 of `docs/patches.md`): read the capabilities register at `0x10_00fff040`, apply the four `cfg` writes of section 6.2, and compare with mainline v7.3 on a Pi 5, which runs the slot without the clock callback and the command-queue write. **Read on the board on 2026-12-06 at 10:16, with the DarwinTV card in the slot (`logs/uart_20261206-101548.log`):** `SDHCI_CAPABILITIES` `0x55eec832`, `SDHCI_PRESENT_STATE` `0x1fff0000`, `SDHCI_HOST_CONTROL` `0x2`, `SDHCI_POWER_CONTROL` `0xf`, `SDHCI_CLOCK_CONTROL` `0x207`, `SDHCI_INT_ENABLE` `0x77ff003f`, `SDHCI_SIGNAL_ENABLE` 0, `SDHCI_HOST_VERSION` `0x1002`, `SDIO_CFG_CTRL` `0x40003c03` and the three other `cfg` registers zero (`docs/facts.md`, "microSD controller as the firmware leaves it"); nothing is signalled, and the SD clock runs at 12.5 MHz (`CLOCK_CONTROL` `0x207`: **corrected on 2026-12-07**, the bits had been numbered from 1, which read the clock as disabled); the driver sets its own clock (Q67, Q68) |
 | Q17 | Does the firmware framebuffer mailbox path work under XNU? | The tvOS UI needs a framebuffer | Mailbox `FB_ALLOCATE`/`FB_GET_INFO`; test a solid color |
 | Q18 | What is the exact `/product` identity of `AppleTV5,3`? | `MobileGestalt`/`PineBoard` need it | Extract `DeviceTree.j42dap.im4p`, decompress the ADT, read `/product` **2026-12-06: the records of `DeviceTree.j42dap.im4p` are decoded (`docs/ipsw.md`): `target-type` `J42d`, `target-sub-type` `J42dAP`, `compatible` `J42dAP`, `AppleTV5,3`, `AppleARM`, `model` `AppleTV5,3`; `board-id` and `chip-id` are empty in the file (`0x34` and `0x7000` per `Restore.plist`). `/product` is not in the file: it is built at boot.** |
-| Q40 | Does tvOS 16.6 reach its home screen on a Pi without Apple's activation, and what does its first setup ask? | `AGENTS.md` forbids activation circumvention; ios-sweet marks its device activated locally and that is not ported **2026-12-07, night (QEMU):** with a machine identifier of ours (the author's decision) `PineBoard` launches `Setup` (`com.apple.purplebuddy`); its main thread waits on `lockdownd` (`lockdown_enable_wireless_pairing`), whose main thread waits on a MIG reply from an obfuscated part that names FairPlay, while `fairplayd.T2` exits with 0 every 30 s (`docs/facts.md`, "What `Setup` waits on"). Making FairPlay answer, or `lockdownd` skip it, is DRM circumvention, which `AGENTS.md` forbids: the author decides what is tried next. **2026-12-08, on the board** (the card with its owners): `Setup` is launched there too, is never killed, and waits in its run loop; `lockdownd` waits at the same request, and the frame is black. **The author's decision (2026-12-08, about 01:30): the wall stays, gate 2 (the GPU) opens** | Boot the tvOS userland under QEMU with the logs of `Setup.app`, `mobileactivationd` and `PineBoard`; write down what they ask; decide with Anthony before any local state is written |
+| Q40 | Does tvOS 16.6 reach its home screen on a Pi 5? | The goal of the tvOS route | **Answered 2026-12-14: the home screen is reached on the board** ([proofs](proofs.md)). What answers the activation question is outside this repository ([ADR 0010](decisions/0010-downstream-hil-lab.md)), which carries none of it |
 | Q49 | What entropy can the Pi 5 give the kernel's PRNG? | The seed is worth what `/chosen/random-seed` and the timer samples are worth; nothing measures them on this board. **Read 2026-12-06 11:20: the firmware's tree carries `/chosen/rng-seed` (64 bytes) and `kaslr-seed` (8 bytes)** | Measure the jitter of `CNTVCT_EL0` samples from the loader; find the hardware RNG of the SoC in the firmware device tree before citing any address |
 
 ## P2 — tvOS and long tail
@@ -40,12 +40,12 @@ fact to `docs/facts.md` with a confidence level and close the item here.
 |---|---|---|---|
 | Q19 | Is the tvOS 16.6 userland arm64 or arm64e? | PAC would fault on A76 | Inspect the dyld shared cache and a few binaries with `otool`/`lief`/`ipsw` |
 | Q20 | What are the APFS volumes inside `096-56462-077.dmg`? | The HFS+ root build needs the system/data layout | Decompress the UDIF; `apfs-fuse`; list volumes |
-| Q21 | What does `PineBoard` require from IOKit (display, HID, keybag)? | The UI will crash-loop without them | `launchd` logs, `dyld` traces, `ios-sweet`/HakiOS analogues |
+| Q21 | What does the shell require from IOKit (display, HID)? | The UI will crash-loop without them | `launchd` logs, `dyld` traces, `ios-sweet`/HakiOS analogues |
 | Q22 | Which daemons must be disabled for the Pi 5? | Avoid crash loops and slow boot | Compare `ios-sweet` `sweet-root-tweaks.py`; test |
-| Q23 | What is the RP1/PCIe topology for USB/Ethernet/GPIO? **Partly answered 2026-12-06:** RP1 is PCI device `1de4:0001` on `pcie2` (`0x10_00120000`); its peripherals are at CPU `0x1f_00000000` plus their RP1 offset (USB0 `+0x200000`, USB1 `+0x300000`, Ethernet `+0x100000`, GPIO `+0xd0000`); its 61 interrupts are MSI-X writes to `mip0` (`0x10_00130000`), which raises GIC SPIs 128 to 191 (`docs/research/2026-12-06-pi5-storage-pcie-rp1.md`) | M6 input/network | On a Linux Pi 5: `sudo lspci -vv` for the bus and device numbers, the BAR sizes and the MSI-X table, `dmesg` for "link up", and `/proc/interrupts` for the SPI of each RP1 interrupt. From the loader on hardware: read `0x10_00124068` to learn whether the firmware leaves the link up. **Read on the board on 2026-12-06 at 10:16:** `PCIE_MISC_PCIE_STATUS` `0x1e080`: root complex mode, `DL_ACTIVE` and `PHYLINKUP` clear, so the link is down and `PERSTB` is clear; the windows the firmware left are not those Linux programs (`docs/facts.md`, "PCIe 2 as the firmware leaves it"). Our driver does the whole setup |
+| Q23 | What is the RP1/PCIe topology for USB/Ethernet/GPIO? **Partly answered 2026-12-06:** RP1 is PCI device `1de4:0001` on `pcie2` (`0x10_00120000`); its peripherals are at CPU `0x1f_00000000` plus their RP1 offset (USB0 `+0x200000`, USB1 `+0x300000`, Ethernet `+0x100000`, GPIO `+0xd0000`); its 61 interrupts are MSI-X writes to `mip0` (`0x10_00130000`), which raises GIC SPIs 128 to 191 (`docs/research/2026-12-06-pi5-storage-pcie-rp1.md`) **2026-12-08:** with `pciex4_reset=0` in `config.txt` the bootloader leaves the link to RP1 up and PERST# released at the handoff (`docs/facts.md`, "PCIe 2 with `pciex4_reset=0`"), so a kernel can inherit the link instead of training it; RP1's configuration space, BAR1 and `mip0` are not read yet (ADR 0014). | M6 input/network | On a Linux Pi 5: `sudo lspci -vv` for the bus and device numbers, the BAR sizes and the MSI-X table, `dmesg` for "link up", and `/proc/interrupts` for the SPI of each RP1 interrupt. From the loader on hardware: read `0x10_00124068` to learn whether the firmware leaves the link up. **Read on the board on 2026-12-06 at 10:16:** `PCIE_MISC_PCIE_STATUS` `0x1e080`: root complex mode, `DL_ACTIVE` and `PHYLINKUP` clear, so the link is down and `PERSTB` is clear; the windows the firmware left are not those Linux programs (`docs/facts.md`, "PCIe 2 as the firmware leaves it"). Our driver does the whole setup |
 | Q24 | Is V3D/VideoCore VII feasible under XNU? | GPU acceleration | Mesa V3D driver, Linux DRM; long-term |
 | Q25 | What is the legal boundary for the tvOS userland? | Avoid distributing Apple files | `NOTICE`, `THIRD_PARTY_LICENSES.md`, `docs/tvos.md`; not legal advice |
-| Q26 | Can PSCI `CPU_ON` start cores that the loader parked in `wfe`? | SMP is deferred, but the parked-core model may block it | Test on QEMU/Pi 5; compare with TF-A held state; update `docs/boot-flow.md` **Read on the board 2026-12-06 10:58:** `/psci` says `smc` (`arm,psci-1.0 arm,psci-0.2`), the cores are `0x0`, `0x100`, `0x200`, `0x300`, and no secondary enters the loader (`secondaries entered: 0`). |
+| Q26 | Can PSCI `CPU_ON` start cores that the loader parked in `wfe`? **Closed 2026-12-08:** the question does not arise: the secondaries never enter the loader (`secondaries entered: 0`); the firmware's TF-A holds them, and `CPU_ON` starts them at the kernel's entry (`docs/facts.md`, "PSCI CPU_ON on the board"). | SMP is deferred, but the parked-core model may block it | Test on QEMU/Pi 5; compare with TF-A held state; update `docs/boot-flow.md` **Read on the board 2026-12-06 10:58:** `/psci` says `smc` (`arm,psci-1.0 arm,psci-0.2`), the cores are `0x0`, `0x100`, `0x200`, `0x300`, and no secondary enters the loader (`secondaries entered: 0`). |
 | Q27 | Which closed kexts/services are required by tvOS (AMFI, Sandbox, AppleKeyStore, etc.)? | The plan stubs security, but the exact dependency set is unverified | Read `launchd`/`dyld` failures, `ios-sweet`/HakiOS stubs; add to `docs/open-questions.md` and patches |
 | Q28 | Should the BCM2712 port be backported to `xnu-8796.141.3` or repin to `xnu-on-pi`? | The prior branch diverges (merge base .101.5), uses 4K and IOKit GIC. Correction 2026-12-05: `xnu-on-pi` is 23 commits on top of `xnu-12377.121.6` (the "33 ahead" counts 10 release snapshots), so a backport carries every hunk across one kernel generation | ADR 0009 chose backport; revisit only if backport cost is prohibitive |
 | Q29 | What is the ARM generic timer frequency (`CNTFRQ_EL0`)? | The DTS has no timer frequency; the ADT currently assumes 54 MHz | The loader prints it as `cntfrq:` (commit e71bbcd) and patches `timebase-frequency` from it (commit 71ec6ec); run it on the board, then update `facts.md` and the ADT/payload **Answered 2026-12-06: `cntfrq: 0x337f980`, 54 MHz (`docs/facts.md`, "Timer frequency").** |
@@ -74,7 +74,7 @@ those of [the study](research/2026-12-06-tvos-root-two-roads.md). Gates B0 and B
 | Q54 | Why do the trees give the console UART SPI 121 where the board answers at 120, and what does Linux count there? | A driver of the console follows the board today (`Board.uart_spi`); the other numbers of the trees (SDHCI 273, the display 97) rest on the same trust | On the same board, under Raspberry Pi OS: `cat /proc/interrupts` before and after typing on the serial line. The line of `uart-pl011` carries the GIC ID: 153 says the trees are right under Linux, and the firmware routes the line otherwise for a bare kernel (then find how); 152, or no count, says the trees are wrong for this board revision, and every number of a tree is read on the board before a driver trusts it |
 | Q55 | Is the kernel in the Secure state on the bench? | Decides whether a write of `GICD_IGROUPR` can move an SPI to Group 1, and how a driver of IOKit will take one | In the kernel, at the end of `pe_gicv2_init()`: write 1 in bit 1 of `GICD_CTLR` (`EnableGrp1`, writable from Secure only: ignored from Non-secure, where the bit reads 0) and read it back: 1 says Secure. Print the answer with the line of the controller |
 | Q56 | Is the GPU of the bench alive at the clock the EEPROM bootloader leaves, with no `start4.elf`? **Closed 2026-12-08: yes.** The firmware of the EEPROM answers the mailbox with no `start4.elf`; it leaves the power domain up and the reset deasserted, the clock reported off at 500 MHz (about 1,150 MHz measured); after `SET_CLOCK_STATE {5, 1}` and the SMS, the GPU answers: version 71 (`docs/facts.md`, "The GPU of the bench as the firmware leaves it") | Its clock is a clock of the firmware (`firmware_clocks` 5), and the network boot loads no firmware: the answer decides whether a driver of the GPU needs `start4.elf` and a change of the boot path | From the loader, where a fault costs one cycle and never the kernel: read the identification registers of the hub (`0x10_02000000`), once, after checking that the PM block powers the domain by default. Then time one job at that clock, and again after a boot that loads `start4.elf` (`docs/research/2026-12-06-gpu-through-mesa.md`) |
-| Q57 | Are the two interrupts of the GPU where the tree puts them, SPI 250 and 249? **Half answered 2026-12-08: the core's is, SPI 249 (INTID 281), read pending at the end of a render on the board; the hub's (SPI 250) is not read yet** (`docs/facts.md`, "The interrupt of the core of the GPU") | The first driver of the GPU; the trees were wrong for the console (Q54) | With a job that ends by interrupt: read the pending bits of INTIDs 282 and 281 at the Distributor before the handler acknowledges, and type the numbers as the console's were read |
+| Q57 | Are the two interrupts of the GPU where the tree puts them, SPI 250 and 249? **Closed 2026-12-08: yes.** The core's is SPI 249 (INTID 281), read pending at the end of a render on the board; the hub's is SPI 250 (INTID 282), read pending after a job of the TFU at 20:08 (`docs/facts.md`, "The interrupts of the GPU") | The first driver of the GPU; the trees were wrong for the console (Q54) | With a job that ends by interrupt: read the pending bits of INTIDs 282 and 281 at the Distributor before the handler acknowledges, and type the numbers as the console's were read |
 | Q58 | Does a device of the Pi 5 reach the RAM at its physical address through the IOMMU, or must it be mapped? **Answered for the GPU 2026-12-08: it reaches the RAM at its physical address, through its own MMU only** (it read its lists and page table and wrote the HDMI framebuffer where the processor put them; `docs/facts.md`, "The GPU's path to memory, on the board"). Other devices are not read | The GPU reads the surfaces that the processor wrote; a driver that assumes one answer and gets the other corrupts memory | Under Linux on the card: the IOMMU group and the domains of `v3d` (`/sys/kernel/iommu_groups`). From our kernel: the GPU reads a pattern the processor wrote and returns its checksum |
 
 ## P2 — Apple's launchd and the daemons of tvOS (2026-12-06, night)
@@ -92,17 +92,17 @@ still shows, in the order in which it stops things:
 | Q65 | Which image does `xpcproxy` execute that no load command names? | The root that boots the board is 616 MiB, and the firmware reads it in 29.5 s: within half a second of what it allows over TFTP (Q66). A root by ranged stubs would be 250 MiB, with room for the files over 1 MiB that were left out and for more of tvOS; but with eight subcaches keeping the header of every image, the images of 64 KiB or less and 92 images of the closures of `launchd`, `xpcproxy`, `libcryptex_trampoline`, `libcryptex` and ten daemons, every `xpcproxy` dies at once on a page of text put to zero (`logs/qemu_20261207-g1b-ranged-c.log`) | The address of the page is in the log (`cs_invalid_page(0x…)`), but the slide of the cache changes at each boot and nothing prints it: (a) print the base of the shared region once from the kernel (a line of ours, beside `vm_shared_region_start_address()`), then name the image with the table of the images of the cache (`cachemap.py images`, beside the IPSW); or (b) bisect under QEMU, keeping the whole text of one half of the images of each subcache at a time. Then rebuild with `tools/tvosroot/dyldstub.py --keep`, and boot the board |
 | Q66 | Does the firmware end a read from the card at 30 s, as it ends one over TFTP? **And does it take a `ramfsfile` of 2.5 GiB?** | The read of `payload.bin` of 682,967,040 bytes took 29.5 s and 29.4 s in two boots, 0.5 s under the limit seen over TFTP. If the limit holds there too, the root cannot grow by this route on this card, and a slower card would not boot. Under QEMU a root of the interface of 1,935 MiB (the whole cache, the applications, the frameworks) runs `PineBoard` and `backboardd` and 76 services: if the firmware reads 2.5 GiB from the card, about 110 s at the 23 MB/s measured, the interface comes by the ramdisk and G1c does not wait for the driver of the card | **Closed 2026-12-07 (fourth session), without a boot: the second part cannot be.** The ramdisk of the firmware has 653 MiB of room at `ramfsaddr=0x06000000`, under its device tree at `0x2efec200` (`docs/facts.md`, "The ramdisk of the firmware cannot hold the root of the interface"): a payload of 2.5 GiB would run over it, whatever the size of `BOOT`. The root of the interface comes by the card (Q70). The first part, the 30 s, stays unanswered: it matters only for a payload over 653 MiB, which this card cannot carry |
 | Q68 | In which state does the firmware leave the card, and does CMD0 return it to the default speed? **Partly answered 2026-12-07 (13:46):** after CMD0 the card answers CMD8 and ACMD41 and reads at 25 MHz with no error | The firmware reads 682 MB in 29.5 s, 23 MB/s: the default speed by its rate. The driver resets the card by CMD0 and sets 25 MHz; a card left in the timing of the high speed by a CMD6 of the firmware would show CRC errors on CMD8 or ACMD41 | The first boots on the board (`dtv_sdhci:` lines); if errors show, a CMD6 to the default function, with M4 |
-| Q70 | How does a boot go on when its root is on a block device? | `launchd` then runs `/sbin/mount -P 1` as pid 3, and a non-zero exit panics the kernel, 0.3 s after `hello` (`docs/facts.md`, "The disk of DarwinTV and its driver"). Three knobs were each found by a boot: (1) `/chosen/boot-manifest-hash`, 48 bytes, a property of Apple's that we do not have: a stand-in of ours would be the SHA-384 of a sentence of ours, as the local `BNCH` is (ADR 0012); (2) the two directories `/private/preboot/<HEX>/usr/standalone/firmware` and `/usr/standalone/firmware` on the root; (3) the update of `/` read-write, which the kernel refuses: it would have to accept it read-only for a disk of ours, or `mount` would have to read an `fstab` node saying `ro` (its format in Apple's tree is unknown: not invented) | **The author chose the fourth way on 2026-12-07.** tvOS 16.6 has no shell, so it is one program of ours, signed ad hoc `com.apple.mount`, in place of `/sbin/mount` beside Apple's `mount.real` (`tools/init/shim_mount.c`, `scripts/tvosroot-mount-shim.sh`; `docs/facts.md`, "The program of DarwinTV is taken for Apple's mount"). Under QEMU, on the root of a disk, the boot goes on through ten boot tasks to `keybag`: Q94. **On the board (2026-12-07 at 19:39), taken:** `dtv shim: mount -P answers 0` at boot +64.25 s and +72.77 s (`logs/uart_20261207-193858.log`; `docs/facts.md`, "The boot tasks on the board"): Q70 is answered; the boot stops at `keybag` |
+| Q70 | How does a boot go on when its root is on a block device? | `launchd` runs `/sbin/mount -P 1` as pid 3, and a non-zero exit panics the kernel, 0.3 s after `hello` (`docs/facts.md`, "The disk of DarwinTV and its driver") | The kernel side is patches 0049, 0050 and 0064; the shim of ours is `scripts/tvosroot-mount-shim.sh` (`dtv shim: mount -P answers 0`). What the boot tasks do past that point is outside this repository |
 | Q71 | Why does `backboardd` get no shared system container while `containermanagerd` is up, and why does the daemon leave after each of its crashes? **Answered in part 2026-12-07:** on a RAM root that userland can write to (patch 0057), the daemon answers and stands, and `backboardd` goes on to the display | Under QEMU, with the services of the display (ios-sweet 0046, ported in a checkout of their own), `backboardd` aborts 17 times in 421 s on `-[NSURL initFileURLWithPath:]: nil string parameter`, thrown in BaseBoard after `Error getting shared system container`; the daemon is up when it asks and exits 0.1 to 1.1 s after each crash (`exit(0)`, "a dirty state"). `PineBoard` runs and waits. So the next wall of G1c is the container, not the display | A root that userland can write (row 0047: ios-sweet 0029, 0031, 0052): whether the daemon then answers and stands. The crash reports of ReportCrash and the store of `logd`, read from the RAM of the guest; the entitlement `com.apple.security.system-container` read in the signature of `backboardd`; a boot where `backboardd` is not started |
 | Q72 | What does `backboardd` ask of the service of the display on tvOS 16.6, and is the service's guess right? **Partly answered 2026-12-07:** under QEMU it asks 16 selectors of the framebuffer and 5 of the surface root, creates four surfaces 1920x1080 BGRA and swaps, and does not crash in 1,000 s; the dot pitch, the swap record and the properties were accepted, not read. On the board (14:42) the pattern of the service is on HDMI with its colours and its order: the pixel word is `A R G B` in little-endian there too | The dot pitch (selector 28: 55, a guess), the swap record (0x46c bytes, taken from iOS 16.7), the properties `AppleTV`, `dfr` and `external`, and the order of the bytes of a surface (blue, green, red, alpha on the guest of QEMU) were not exercised: `backboardd` stopped before | The first `dtv fb: backboardd sel …` lines once `backboardd` reaches the display; on the board, `dtvfb_pattern=1` and the capture of the HDMI output |
 | Q73 | Is `amfid` loaded on a root of tvOS? | No line of `launchd` names it in 421 s, and a daemon that evaluates the entitlements of a client may need it (Q71) | Its job under `/System/Library/LaunchDaemons` of the root, and its state under a `logd` that stands |
 | Q74 | What is the value of `display-scale` on a device of Apple's? | The layout of the interface, in points against pixels. Ours is 1: at 0, `backboardd` dies on a display mode at a scale of 0; the tree of the IPSW carries the property with four zero bytes that iBoot fills | The layout at 1x on 1920x1080 points is the documented one for tvOS; on the bench, whether `backboardd` accepts the mode with 1 |
 | Q75 | Why does the recovery of the journal of `lsd` take six minutes under QEMU? | Six minutes lost before the front end starts, on every boot: `lsd` sits in `performJournalRecovery` and `PineBoard` in `getServerStoreBlockingWithCompletionHandler:`. It is the first plugin of the migration: `com.apple.-0LaunchServicesMigrator`, of which `datamigrator` takes a precautionary stackshot after two minutes (`docs/facts.md`, "Why the data migration does not end") | The logs of `lsd` (a longer boot, so that `logd` writes its store), and the sampler of 0060 on `lsd` at a finer interval |
-| Q76 | The data migration: how does `PineBoard` go past `checkInAndWaitForDataMigration:`? | `backboardd` holds the check-in of `PineBoard` until the migration ends, and it does not end in seventeen minutes under QEMU; `com.apple.datamigrator` dies 17 times in a boot. So nothing is drawn. ios-sweet stopped it by writing `LastSystemVersion` into the image and `/chosen/unique-chip-id` and `chip-id` into its ADT (the kernel derives the IOPlatform UUID from them, and every preference "of the current host" fails without it). **Those are states of ours written into a root of tvOS: the author decides (Q40)**. **With the key store (0062), 16:04 to 17:48:** the same NO of the KeychainMigrator, which makes no call to the store (Q87); the migration then waits on `tccd`, which dies for a mode lost by the image of QEMU; that mode restored, it waits on `accountsd` (Q88, Q89) | Read `com.apple.datamigrator` and `migrationpluginwrapper` (their heaps with `dtvcrashscan`, their threads with `dtvsample`); a boot of an hour. Then the decision. **Answered in part 2026-12-07, 15:25:** the guest says it itself, in the stack reports of `datamigrator` (`docs/facts.md`, "Why the data migration does not end"): the migration of an erase install fails at `KeychainMigrator`, which answers NO. A platform identity alone changes nothing (twenty minutes, the same loop). The cause held: no key store in the kernel (Q62). **Done 2026-12-07, 16:04 to 17:48:** the store is ported as 0062; the NO stays, for a reason not read (Q87), and the stops of the migration moved to `tccd` and `accountsd` (Q88, Q89) |
+| Q76 | The data migration: how does the shell go past `checkInAndWaitForDataMigration:`? | `backboardd` holds the check-in of the shell until the migration ends; `com.apple.datamigrator` dies in a boot when it cannot finish | The migration is a step outside this repository; what the tree carries are the instruments that read it (`dtvsample`, `dtvcrashscan`, patches 0098 to 0101, 0111) |
 | Q77 | Why is the frame black? | The first present is reached, but nothing is drawn on tvOS while the migration runs | The surface of `backboardd` read at a present (a sum of its bytes in the log); a boot after the migration |
 | Q78 | Does Security read the XML blob when `csops` for the DER blob gives nothing? | With patch 0059 that is what every entitled process gets; nothing asked the DER blob in 1,000 s | `SecTaskCopyValueForEntitlement` in Security of the cache, or a probe in the guest |
 | Q79 | The daemons that crash in loops: `tccd`, `watchdogd`, `accountsd` 95 times in 1,000 s, `triald` 89, `contextstored` 83, `assistantd` 79, `mobileactivationd` 78 | None stops the display today; they take the CPU. **Since the key store (2026-12-07, evening):** `tccd` 112 times on the image of QEMU (none with the modes of the full root), `accountsd` 107, `installcoordinatord` 90, `cloudd` 55, `profiled` and `dmd` (Q88, Q91) | One at a time in `dtvcrashscan` |
-| Q80 | Is patch 0058 (the swap of two files) needed? | It is in the series with no line to show it | Log the exchange; look for `/private/var/keybags` on a RAM root after a boot |
+| Q80 | Is patch 0058 (the swap of two files) needed? | It is in the series with no line to show it | Log the exchange; the line of the kernel that answers it is patch 0058's own |
 | Q81 | Why does ReportCrash write no report for `backboardd` ("Too many corpses being created")? | `logd`, `watchdogd`, `contextstored` and `assistantd` have one | The limit of corpses and the rate of the crashes |
 | Q82 | What is the CID of the card of the bench as another host prints it? | The driver reads `6f0303434241445310aa00041f0169`: MID `0x6f`, OID `0x0303`, PNM `CBADS`, which look odd for a 16 GB card | Linux on a reader that holds the card: `cat /sys/block/mmcblk0/device/cid` |
 | Q83 | What is at the offset `0x200` of the host registers of the controller? | The first two boots of the driver wrote `0x0200` there eleven times, with no effect seen; Linux maps the registers of its command queue there | Read `0x200` to `0x25f` after the reset and compare with what Linux expects |
@@ -113,10 +113,10 @@ still shows, in the order in which it stops things:
 | Q88 | Why does `accountsd` die, and does the migration end once it stays up? **Answered in part on 2026-12-07, night: it cannot write its home (Q60). Closed 2026-12-08: with the owners of the IPSW written into the card (`scripts/tvosroot-card-owners.sh`, by the author), the migration ends on the board and `PineBoard` launches `Setup`** | With `tccd` up, the migration of the profiles waits on `profiled`, which waits for `accountsd`: an exception under CoreData, in a process of `mobile` that owns no file (Q60) | Read the exception (`AccountsDaemon+0x9af4`, `CoreData+0xae324`); then a root where `mobile` has its directories, a boot of 3,000 s, the reports of `datamigrator` |
 | Q89 | Where does the builder of the image of QEMU lose the modes of `/private/var/tmp` and `/private/var/run`? | The image of the display has `0755` where the system volume of the IPSW has `1777` and `0775`: `tccd`, `dmd` and `assistantd` die of it. **The root of the card had lost them too**: it was copied by `ditto` from the full root, which had itself lost the write bits of the group and of the others | `ls -ld` on the staging directory of the builder and on its volume before the copy of the cache; then the image built again. **Answered 2026-12-07 (fourth session): in two copies.** The full root was made without its modes (`/private/var/tmp` `1755`, `/private/var/run` `0755`: the umask of the Mac at the creation), and `ditto --hfsCompression`, run by a plain user, drops the set-user-ID, the set-group-ID and the sticky bit of every entry it creates. The builder of the display (`scripts/mktvosroot-display.sh`) ends with a pass of `tools/tvosroot/tvosroot_display.py`, which takes each mode from the system volume where it has the entry, then from the full root: `tvos-root-display-d3.img`, 0 of 102,769 shared entries differing. The same pass on the card, on 2026-12-07 at 19:29: 5,999 entries changed, 0 differing after (`docs/facts.md`, "Where the modes are lost", "The root of the card had lost the modes too"). What rests: a boot of d3 under QEMU and one of the card on the board, to see `tccd` stay up | |
 | Q90 | What does `mobile` still lack? | Its files are root's (the limit written in the commit of 0046), so its daemons may fail after their temporary directory | The `dtv crash:` of each daemon that still dies on an image that keeps the modes |
-| Q91 | Why do `watchdogd`, `mobileactivationd` and `installcoordinatord` die? | `watchdogd` wants the kext of a watchdog (Q62); `mobileactivationd` traps at `mh+0x1b8b5c` from `main+0x4a648`; `installcoordinatord` aborts on `Failed to create data directory … Code=45` | `dtvcrashscan` for each, one at a time |
-| Q92 | Is the platform identity needed for the migration to be recorded as done? | ios-sweet writes that its migration ran again at each boot for lack of a `ByHost` preference (`LastSystemVersion`); here no `ByHost` directory exists after 3,000 s | Look for `private/var/mobile/Library/Preferences/ByHost` on a root where the migration ended; the author decides of the identity |
+| Q91 | Why do `watchdogd` and `installcoordinatord` die? | `watchdogd` finds no `IOWatchdog` and leaves; `installcoordinatord` dies of a mode the image lost | `tools/tvosroot/nopanic.py` renames the panic key of the jobs; whether the rest of their crash loop matters is outside this repository |
+| Q92 | Is the platform identity needed for the migration to be recorded as done? | `ios-sweet` writes that its migration ran again at each boot for lack of a `ByHost` preference (`LastSystemVersion`) | The identity of ours stands, and `tools.payload pack --machine-identifier` is the instrument (`/chosen/unique-chip-id` and `chip-id`, from which XNU derives `IOPlatformUUID`). It is a necessary condition, not the answer: with the two properties in the tree the loop continued (`docs/facts.md`, "A platform identity alone changes nothing") |
 | Q93 | Why does the first present of `backboardd` come at +5:31 in one boot and at +1:27 in another, the same payload and root? | In the first its layers are made at +1:25, as in the second, and the first swap waits four minutes | Boots of 400 s with `dtvsample=backboardd,PineBoard`, a few times; the thread that presents in the stackshot of +2:59 |
-| Q94 | How does a boot on a root of a disk go past the boot task `keybag`? **Answered on 2026-12-07 at 21:42, on the board** | `keybagd --init` needs `/private/var/keybags/systembag.kb` and a SEP, which the Pi 5 has not: it asks for a reboot into recovery, and the kernel panics (`docs/facts.md`, "The wall after `mount`"). On a RAM root `launchd` skips the boot tasks: it finds `rd=md0` anywhere in the boot arguments (`strstr`, read in `/sbin/launchd`) and prints `Restore environment starting.`. Three roads, the author decides: (1) `rd=md0` first and `rd=disk0s2` last in the command line: the kernel roots the last `rd=` (`PE_parse_boot_argn_internal`, `pexpert/gen/bootargs.c`), `launchd` finds the first wherever it stands; the card boots as every boot under QEMU has, nothing replaced, no state written; (2) a program of ours in place of `keybagd --init`, signed `com.apple.keybagd`, then whichever boot task stops next; (3) a system keybag of ours in the image, as ios-sweet does: a state of security written into the root. **The author chose (3) on 2026-12-07**, after the question was put to him with that warning. Done so far: under QEMU (`logs/qemu_20261207-s4q-d-disk-keybag.log`), on a copy of the image of the display with the file and the program of Q70, the boot task passes with the FILE ALONE (the tree of the guest holds no `/defaults`); `launchd` runs six tasks more and stops at `tzinit`, which cannot create its symlink on a read-only root (exit 30: the kernel panics). The property `/defaults/no-effaceable-storage` is carried as the reference does (`tools.payload pack --no-effaceable-storage`) and `scripts/tvosroot-keybag.sh` writes the file; the road (1) stays as a reading only (`logs/qemu_20261207-s4q-c2-disk-restore.log`: the disk is the root, the tasks are skipped). Nothing of it is on the card yet | Done. Under QEMU, on a root of a disk writable over the layer of 0063 and 0064, `tzinit` passes too, then `launchd_cache_loader` asks for `launchd_unsecure_cache=1` (`docs/facts.md`, "The root of the card writable in memory"). On the board at 21:42, the file on `TVOS` and the property in the tree: `MKB_INIT: System Keybag loaded`, every boot task passes, `Early boot complete` (`logs/uart_20261207-214048.log`). Which of the file and the property the board needs is not separated: a boot without the property would say |
+| Q94 | How does a boot on a root of a disk go past the boot task `keybag`? | The boot task asks for a state the Pi 5 has not, and the kernel panics when it fails | **Answered 2026-12-07 on the board**, and the step that answers it is outside this repository |
 | Q95 | Why does the kernel abort on a NULL parent in `IODTResolveAddressCell`, once in five boots? | `Kernel data abort` at `IODTGetCellCounts+0x28`, called from `IODTResolveAddressCell+0x158` (`IODTPlatformExpert::getNubResources`), before the line of the framebuffer service: one boot of five under QEMU on 2026-12-07 (`logs/qemu_20261207-s4q-a3-disk-shims.log`, line 112), none in thirteen before | Read the loop (`copyParentEntry` unchecked), name the node, fix the cause and the dereference in one patch; ten boots under QEMU with the fix |
 
 Road B keeps its reserve questions above; two readings of 2026-12-06 sharpen them: by its code,
@@ -127,8 +127,8 @@ driver under QEMU (`docs/facts.md`, the rows of the two readings).
 
 ## P2 — the frame of tvOS and the scaler (2026-12-08, G1c, under QEMU)
 
-From the study `docs/research/2026-12-08-setup-black-frame.md`. **Q77 ("Why is the frame black?")
-is answered there, under QEMU:** CoreAnimation draws every frame with the processor, and QuartzCore
+**Q77 ("Why is the frame black?") is answered under QEMU:** CoreAnimation draws every frame with the
+processor, and QuartzCore
 moves it to the page of the display through the scaler `AppleM2ScalerCSCDriver`, which our kernel
 did not have; with a scaler of ours the boot screen of tvOS is on the framebuffer of QEMU
 (`docs/facts.md`, "The frame of tvOS under QEMU"). The numbers below follow Q95; another session
@@ -136,11 +136,21 @@ may number at the same time.
 
 | ID | Question | Why it matters | How to answer |
 |---|---|---|---|
-| Q96 | Does `Setup` draw its first screen on the board once its frames reach HDMI? | On the board `Setup` idles in its run loop (2026-12-08, 01:38), where under QEMU its main thread waits on `lockdownd`; the black of the board has the cause measured under QEMU, the kernel being the same. If it draws, G1c is passed on the board | A boot of the board (the bench of G2b, the author decides) with the kernel through 0068 and the scaler, the card with its owners, `dtvfb_hold` off: the lines `dtv scaler: backboardd opened the scaler` and `transform …`, the swaps on surfaces 3 and 5, and the capture of HDMI |
-| Q97 | Why does `Setup` wait in `lockdown_enable_wireless_pairing` under QEMU and not on the board? | It decides whether QEMU can show the screen of the first setup at all. The wait itself is on `lockdownd` and FairPlay, outside this work (Q40); what differs before the call is not | The samples of `Setup` on the board read again with the offsets of QEMU; the path of `Setup` (`+0x4c40c`, from `TVServices`) to the call, read without touching `lockdownd` |
+| Q96 | Does the interface of tvOS reach HDMI on the board? | It is the gate of the tvOS route | **Answered 2026-12-14: the home screen is on HDMI, and the keys of the bench scroll it** ([proofs](proofs.md), `docs/facts.md`) |
+| Q97 | Why does the shell wait in `lockdown_enable_wireless_pairing` under QEMU and not on the board? | It decides whether QEMU can show the first screen of tvOS at all | Outside this repository: the wait is on `lockdownd` and FairPlay, which nothing here touches (L1, L2) |
 | Q98 | What makes the IOMFB display of tvOS render into a surface of its own and move it, where iOS 16.7 renders into the page? | The scaler copies 8 MiB a frame by the processor; on the board that is time taken from everything else. `framebuffer_needs_intermediate()` answers false for equal sizes, so the reason is elsewhere (a property of the display our service gives or lacks, the detached layers, the HDR path) | `IOMFBDisplay::finish_update` and the creation of its surfaces (`allocate_surface`, the 10 and 11 keys of the surfaces, logged as a dictionary by the IOSurface of the kernel) |
 | Q99 | Are the rectangles of a transform read right? | The scaler of ours takes the source rectangle in 16.16 at 0x28 and the destination at 0x58 of the request; QuartzCore sent zeros (whole surfaces) in every transform of boot `sf-c`, so a non-zero rectangle has not been seen | A boot where the display scales (another size of the framebuffer) or a detached layer; the first eight transforms are logged |
-| Q100 | What keeps the boot logo on the board once `Setup` is up: the main thread of `PineBoard` held under `MediaExperience`, or its wait on `lockdownd`? | **Q96 answered in part on 2026-12-08 at 08:26:** with the scaler, the boot screen of tvOS is on the HDMI of the Pi 5, then the logo alone from the launch of `Setup` to the end; `Setup` idles in its run loop, the main thread of `PineBoard` waits on a lock of `MediaExperience` (from `SiriActivation`) while `mediaserverd` dies 87 times (Q61), and a queue of `PineBoard` waits on `lockdownd` (`docs/facts.md`, "The scaler of ours on the board"). The first does not touch FairPlay | A boot of the board, the same kernel, with `mediaserverd` up: the road ios-sweet proposed and marked untested, `/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin` moved out of that directory on the card (a change of the root: the author decides, the card in the reader). Then the samples of `PineBoard`: whether its main thread goes on, and whether the logo goes. **Answered 2026-12-08 at 08:54: the lock is the media server's, and the logo stays for `lockdownd`.** With the plug-in moved (`docs/facts.md`, "With `VirtualAudio.plugin` out of the HAL directory"), `mediaserverd` stays up, the main thread of `PineBoard` runs, and `Setup` then waits on `lockdownd` (and FairPlay) as under QEMU, killed by FrontBoard every 20 s: outside this work (Q40) |
+| Q100 | What keeps the boot logo on the board once the shell is up? | The main thread of the shell and the daemons it starts | The captures of 2026-12-14 answer what the screen shows (the home screen, the keys that scroll it); the logo is not what a reader can reproduce with this repository |
+
+## P2 — the clock of the board (2026-12-10)
+
+From a reading of another project, kept outside this repository. The kernel publishes no
+`IORTC` (patch 0018 skips the wait for one), so the userland of tvOS and of macOS boots without a
+date.
+
+| ID | Question | Why it matters | How to answer |
+|---|---|---|---|
+| Q101 | Does the firmware's RTC answer our loader and our kernel, and what does the bench's RTC hold? | Certificates, `launchd`'s calendar jobs and the logs want a date; under Linux the bench's RTC read 55 s at boot +1.46 s, so it counts from the PiKVM's power-on (`docs/facts.md`, "The RTC of the bench"). A driver of ours is worth writing only if the firmware answers without Linux, and it gives a date only with a battery or a date set at each boot | From the loader's mailbox stub, as for Q56: `GET_RTC_REG` `TIME` twice, 5 s apart (it must advance by 5), and `BBAT_VOLTS`; then `SET_RTC_REG` `TIME` to the bench Mac's date, a warm reboot, and a read; then a cycle by `hil-power` and a read. A refused tag (status `0x80000001`, as `GET_BOARD_MODEL` in Q56) closes the question for this boot path |
 
 ## Answered questions
 
@@ -245,3 +255,314 @@ history; it is how the next agent knows what was already tried.
 - **Q69 — the rate of the reads of the driver:** 4.01 MiB/s as the driver is (one block by
   CMD17, through the Buffer Data Port register, four bits at 25 MHz): 64 MiB in 15.955 s, 121.7 us
   a block. The same capture. M4 is not started (Q85).
+
+- **Q102 — does the Pi 5's A76 have SHA-512 (and SHA-3)?** The QEMU `cortex-a76` model reports
+  `ID_AA64ISAR0.SHA2 = 1` (SHA-256 only) and `SHA3 = 0`, and its `sha512h` and `eor3` take a
+  synchronous exception (`tools/bench/instruction-probe/`). A SHA-384/512 digest through the asm of
+  `libcorecrypto` — 144 words of the `0xCE` class in each of its two images — would therefore be a
+  SIGILL there. The board is the only place to answer it: read `ID_AA64ISAR0_EL1` on the Pi 5 (one
+  line in the loader's banner, or `mrs` in a probe payload) and compare the fields. Test: `make
+  testpayload BOARD=pi5 VARIANT=probe` with the register added, one boot, the banner.
+- **Q103 — which range does `fipspost_post_integrity` hash?** Nothing measures it yet: the M2
+  experiment that was said to rule the three corecrypto images out restored them in the cache
+  directory while the booted images still carried the rewritten cache, so it observed nothing
+  (retracted 2026-12-10). Test, no boot needed: `otool -tv /usr/libexec/cc_fips_test` and `nm` of the
+  cache's `libcorecrypto` for `cc_fips_IntegrityCheck` / the `FIPS_POST` table, then read which
+  addresses are fed to the digest; one session, and it decides whether the FIPS wall is the rewrite
+  at all.
+- **Q105 — what does the Pi 5's A76 execute, and what does it trap on?** Everything this repository
+  knows about the board's instruction set comes from its feature registers, and the QEMU model of the
+  same core has now been measured (`docs/facts.md`, "What QEMU 11.1's `cortex-a76` model executes"):
+  the two can differ, and a class the board executes without help is a class the fallback need not
+  carry. Test: `tools/bench/instruction-probe/probe.S` on the board, as a payload of its own
+  (`make testpayload BOARD=pi5` with the probe's two UART writes replaced by the loader's console, one
+  boot), then compare the line with `out-cortex-a76.txt`. Confidence in the board's answer today: C.
+- **Q104 — why does `/dev/rmd0` read zeros while `md0` serves the mount?** `fsck_hfs -n /dev/rmd0`
+  prints `volumeType is 0` and exits 8; the same device read through `mdevstrategy()` mounts and
+  serves every file. Test: a program of `tools/init` that reads block 0 and the volume header through
+  the character node and prints them, run under QEMU (a few minutes) and on the board.
+
+- **Q106 — why does no character reach the guest's console any more? Closed 2026-12-10: the console
+  input was never switched on — `serial=` is a mask, and `serial=1` has bit 1 clear.** The argument
+  is read once, in `osfmk/arm/arm_init.c:534`, and its bits are `SERIALMODE_OUTPUT` 0x01 and
+  `SERIALMODE_INPUT` 0x02 (`osfmk/console/serial_protos.h`): bit 0 puts `printf` on the port, bit 1
+  starts `serial_keyboard_init()`, which returns at its first line without it
+  (`osfmk/console/serial_general.c:57`) and so never polls the PL011. Every payload of M2r carries
+  `serial=1`, which is the default of `tools.payload pack`; the outputs were right all along and the
+  input was off. Two boots on this bench, same root (`root-mac-m3.img`, the six pristine corecrypto
+  digests), same payload, same line but for that bit: with `serial=1` two commands typed at 150 s and
+  180 s leave no echo and no output (`outside the repository`); with `serial=3` the
+  same commands are echoed and answered (`…/m3-q106-serial3b.log`: `S3-TYPED-AT-75`, `S3_42_OK`). The
+  addressed nine boots of M2r are the same experiment, unread: `rev-s3m1.log`, `rev-pan2.log` and
+  `rev-s3m2rb.log` type with `serial=3`, `rev-inputC.log` and `rev-poll.log` do not with `serial=1`.
+  The default line of the bench is now `serial=3` (`tools/adt/adt.py`, `tools/payload/payload.py`),
+  and no experiment needs to be written as a program installed in the image any more.
+- **Q107 — `EndpointSecurityDriver`: which of the three roads? Decided 2026-12-10: road (1), the
+  author's word, and road (2) is forbidden for the rest of the macOS route.** `endpointsecurityd`
+  fails its boot task because our kernel has no `EndpointSecurityDriver`, and `launchd` panics on a
+  required boot task. (1) Prelink Apple's `EndpointSecurity` kext as `com.apple.filesystems.hfs.kext`
+  is prelinked: more of Apple's kernel in ours, no stand-in, untested for an `IOService` with a user
+  client. (2) A stand-in service that answers and enforces nothing: a third security-subsystem
+  stand-in, which is where the mission's stop-wire sits — **forbidden here**. (3) Stop the macOS
+  route at fifteen boot tasks and go to W3. The test of (1) is one prelink and one boot; what it
+  gave is in `docs/research/2026-12-11-m3-macos-card.md`.
+  **Measured 2026-12-11, 06:20: the road is gated, not closed.** The kext's closure is 11 kexts and
+  its pointer graph terminates (8,267 sites internal, 9,821 into `com.apple.kernel`, none elsewhere);
+  the 9,821 name **1,087** kernel symbols, of which our kernel exports **919**. The 168 it does not
+  are 151 libkern/IOKit **vtable-padding slots** (`_RESERVED*`) and 17 **macOS-platform** entry
+  points (`_csfg_get_supplement_*`, `_csproc_*`, `_csr_check`, `_bufattr_delayidlesleep`,
+  `_cs_vm_supports_4k_translations`, `_kalloc`, `_kfree`), fifteen of which are in
+  `config/Private.arm64.MacOSX.exports` and in no embedded export list. The fileset geometry is a
+  second, avoidable matter (our image is not a fileset, so the old `__PLK_*` path applies).
+  **Corrected 2026-12-11 (review of M3): the cause of the 151 slots, the cost of the road, and the
+  wall of the build were wrong.** What stood here said the slots were dropped by LTO and could be
+  kept alive with a keep-list, that road (a) needed `PLATFORM=MacOSX`, and that this build could not
+  start on the bench for want of `availability.pl`. Each is corrected below.
+  - **The slots are an ABI, not a symbol list.** `APPLE_KEXT_VTABLE_PADDING` is 0 whenever
+    `XNU_TARGET_OS_OSX` is not set (`libkern/libkern/c++/OSMetaClass.h:165-169`): our kernel's
+    classes are declared without padding, and so is every class of Apple's tvOS kernelcache, which
+    is why neither carries a `_RESERVED*` name. `OSMetaClassBase` itself has eight padding slots on
+    macOS arm64 (`OSMetaClass.h:935-947`), so every virtual method of every `OSObject` subclass sits
+    at another vtable index in a macOS kext than in our kernel. A keep-list cannot repair that, and a
+    count of symbols cannot see it: the kext's virtual calls into kernel objects are offsets compiled
+    into its code, not fixups. Road (a) as first written would have loaded the kext and then called
+    the wrong methods.
+  - **Padding moves the containers too.** `APPLE_KEXT_ALIGN_CONTAINERS` is 1 on macOS arm64 and
+    `(0 == APPLE_KEXT_VTABLE_PADDING)` elsewhere (`OSMetaClass.h:184-189`): padding forced on in an
+    embedded build would drop it to 0 and change the layout of `OSString`, `OSNumber`, `OSSet` and
+    `OSData`. The two must be set together. Apple ships exactly that pair on arm64 in every
+    Apple-silicon Mac, so a kernel of ours built with both is a configuration the sources support,
+    without `PLATFORM=MacOSX`.
+  - **The seventeen entry points are an export patch and two shims.** Fifteen are already compiled
+    into our objects without a platform gate (`bsd/kern/kern_cs.c`, `bsd/kern/kern_csr.c`,
+    `bsd/vfs/vfs_bio.c`) and are dropped only because no embedded export list names them. `_kalloc`
+    and `_kfree` are aliases of `kalloc_external` and `kfree_external`
+    (`config/Unsupported.arm64.MacOSX.exports:42-43`), which `osfmk/kern/kalloc.c:2503-2512` compiles
+    only under `XNU_PLATFORM_MacOSX`.
+  - **The HFS+ of the macOS route has to change with it.** The macOS card prelinks the HFS+ of the
+    tvOS 16.6 kernelcache (`m3-hfs5`, `docs/research/2026-12-10-m1-shared-cache-and-launchd.md`),
+    an embedded-ABI kext that a padded kernel can no longer host. The macOS collection
+    (`kc-mac14g.bin`) carries `com.apple.filesystems.hfs.kext`, its encodings and
+    `AppleFSCompressionTypeZlib` beside `EndpointSecurity`: the macOS route takes them from there,
+    and the tvOS route keeps the embedded build.
+  - **The build wall was not one.** `availability.pl` is in the bench's own overlay SDK,
+    `third_party/xnu-deps/sdk/iPhoneOS.xnu.sdk/usr/local/libexec/availability.pl` (from
+    `AvailabilityVersions`, `docs/facts.md`), and that overlay is the macOS SDK plus `usr/local`
+    (`third_party/xnu-deps/NOTES.md`); the build of 2026-12-11 pointed `SDKROOT` at the bare Command
+    Line Tools SDK. No network was needed. `PLATFORM=MacOSX` itself was tried on 2026-12-05 and stops
+    on real drift — the board's `MASTER` configuration is embedded (`docs/facts.md`) — which is why
+    the corrected road does not use it.
+  **Q107 now reads:** (a′) a kernel of ours with vtable padding and aligned containers, the seventeen
+  exports, macOS's own HFS+ and decompressor prelinked into `__PLK_*` by a prelinker of ours (the
+  address→name inversion of the closure is done), then the `EndpointSecurity` closure the same way;
+  (b) stop the macOS route at twenty boot tasks; (c) a local neutralisation of the `EndpointSecurity`
+  boot task, which switches a security subsystem off and is **not** covered by the decision of
+  2026-12-10 — the author's to allow, as a one-boot diagnostic of how far the next walls are, or as a
+  road. Mission M4 takes (a′); (c) waits on the author's written word.
+  **Decided 2026-12-11: (c) is allowed as a local workaround, and (a′) stays the durable road**
+  ([ADR 0015](decisions/0015-endpointsecurity-boot-task-neutralised-locally.md)). Only the boot
+  task is neutralised — no stand-in, no AMFI or Sandbox loaded or made permissive — by a
+  reversible step of the image's recipe, said in every log that runs it; it is removed once the
+  rest of the boot to a desktop is understood and the closure can take its place.
+  **M4, 2026-12-11: step (a′) is half done, and the half that was measured says the ABI was the
+  right diagnosis.** [VERIFIED: patches 0095 and 0096, `docs/research/2026-12-11-m4-macos-kext-abi.md`]
+  The kernel now has a build variant at the macOS kext vtable ABI (`DTV_KEXT_ABI_MACOSX=1`:
+  padding 1, containers aligned 1, `XNU_TARGET_OS_OSX` untouched), and the variant's export list
+  carries the 394 `_RESERVED*` names of Apple's own arm64 macOS lists plus all seventeen entry
+  points: `nm` of the padded kernel shows 427 `_RESERVED*` globals and the seventeen names, the
+  embedded build keeps its 5,815 exported names (diff empty), and the padded kernel boots under
+  QEMU to process 1 and to a shell. What remains of (a′) is the prelinker of ours and the macOS
+  HFS+ through it: its specification is written down, and the gate is the card of macOS under
+  QEMU with that HFS+ mounted (`tools/prelink/`, palier 4 of the mission).
+- **Q108 — why does the tvOS card's first boot task now end the boot? Closed 2026-12-11: it is not
+  the first boot task, and it is not the command line's `launchd` flags either.** [VERIFIED:
+  `logs/uart_20261211-052110.log`, `logs/uart_20261208-223921.log`] After `fsck` prints `not booting
+  main or diagnostic OS. Skipping fsck on OS container` the boot goes on through `mount-phase-1`,
+  `data-protection`, `finish-obliteration`, `detect-installed-roots`, `commit-boot-mode`,
+  `restore-datapartition`, `mount-phase-2`, `init-with-data-volume` and `MSUEarlyBootTask`.
+  The mount's flags on that boot are `NO CPROTECT:0x480d001` — `MNT_RDONLY` set — and the boot of
+  2026-12-08, which ran 160 services, has `0x480d000`; the arguments that mount the root read-write
+  are `dtv_cow=1 dtv_root_rw=1`, and they are the ones the line of 2026-12-11 dropped. Measured
+  under QEMU: with the pair the root is `mounted read-write` and the `fsck` boot task is **absent**
+  from the list; without it the root is read-only and `fsck` runs (boots `m4-q108-a`, `-a4`, `-ro`,
+  `-rw`). `launchd_unsecure_cache=1` is not the decider. The line for the next tvOS card is in
+  `docs/facts.md`. Confidence: A for the mount and for the two board boots.
+- **Q109 — on the Pi 5, does a disk on its ports pay for a read-ahead?** [Measured in part on 2026-12-14 (cycle 41), the cache not tried on the board: 0.28 ms a read and the longest 5 ms (`docs/facts.md`, "The USB root on the Pi 5, and what the bench could not see"), `HeadBoard` at launchd +51.6 s and +53.4 s; at 0.28 ms a read the second half of the test below stands.] Under QEMU the answer
+  is no: a transfer of the emulated device costs what it carries, and a cache that reads a segment
+  whole for the first block of it that is asked launched `HeadBoard` 16 s and 35 s later than the
+  kernel without it (`docs/facts.md`, "The root on USB, read", boots `lotf24` to `lotf26`). A real
+  disk answers one Bulk-Only Transport command at a time, and a small command may cost it most of
+  its latency: the cache could pay there. **Test:** with the image of Lot F on a USB disk of the
+  board, boot the kernel of 0112 and read the lines `dtv_disk: host usb-msd:` of patch 0111 (the
+  reads, the milliseconds in them, the longest); apply `xnu-read-ahead-on-0112.patch` from
+  `notes-lotf/read-ahead/` of a directory outside the repository, build, and boot again with
+  `dtvusb_ra=256 dtvusb_ra_mb=1024`. The cache pays if `HeadBoard` is launched sooner and the kill of
+  L35 comes less often; under 0.1 ms a read it has nothing to win. The code is not in the tree: it
+  was built and measured in cycle 37 (547 checks on the host), and no boot under QEMU asked for it.
+- **Q110 — what puts an app of ours on the home screen of tvOS, and what keeps nine of its twelve
+  default apps off it? Answered on 2026-12-14 (cycle 40): two things, and the signature is neither.**
+  (`docs/facts.md`, "The sideload listed, launched and drawn"; the limit was L36.)
+  - LaunchServices must hold the app, and it takes none of `/Applications` by itself. Asked for the
+    sync of MobileInstallation (`-[LSApplicationWorkspace _LSPrivateSyncWithMobileInstallation]`), it
+    holds the app 46 to 48 s later (cycles 39 and 40). `installd`, which asks for that sync on a
+    device of Apple's, is not launched in a boot of the bench: `tools/lssync/dtv-lssync` asks in its
+    place, from the job `org.darwintv.lssync` (twice: at 8 s and at 45 s). Measured necessary: the
+    policy below off and no sync, the screen has twelve tiles and none is ours (`loth26`).
+  - The policy of the shell must be off. Read in the executable of `/Applications/PineBoard.app/PineBoard`
+    of tvOS 16.6 with `objdump` (confidence B): `-[PBAppInfoPolicy isApplicationEnabled:reasons:]`
+    sets `disabledReasons` on an app of `/Applications` that is neither in
+    `+[PBAppInfoPolicy _provisioningExemptBundleIdentifiers]` (`com.apple.TVSettings`,
+    `com.apple.TVPhotos`, `com.apple.TVHomeSharing`, `com.apple.dt.XcodePreviews`, and
+    `com.apple.TVWatchList` under `TVAppEnabledOverride`) nor among the provisioned identifiers of
+    `PBProgrammingGuide`, when `EnforceProvisioningOnSystemApps` is on; `-[PBAppInfoPolicy
+    _queueUpdateCachedPreferences]` reads it from the standard defaults of the shell, and
+    `+[PBSMigrator pb_registerMigrations]` sets it on again only under
+    `HumeFamilyCarryConfigurationEnabled` or `HumeDeveloperConfigurationEnabled`. Measured: off, the
+    nine apps of Apple's are back and ours is listed (`loth24`, `loth25`, `loth28`); on, three tiles.
+  - **The hypothesis of cycle 39 was false:** `signatureTrusted` and `adHocCodeSigned` do not hide an
+    app, and the nine were not waiting for a record of the App Store.
+  - What an app of ours needs under tvOS 16.6, learned on the way: a launch screen in its bundle
+    (`UILaunchStoryboardName`, compiled by `ibtool`), or the shell spawns it and shows nothing; and
+    `CFBundlePrimaryIcon` naming an image stack of its catalog, as `App Icon - Small` does in the apps
+    of Apple's — named by the folder of the brand assets, the shell draws its placeholder grid.
+  - The app of the lot is the author's to give or approve (§7.4); `tools/hellotv` is a test app. The
+    probes of cycle 39 stay beside the IPSW (`notes-loth/` of a directory outside the repository); the two
+    instruments are in the tree.
+
+- **Q111 — why did the frame of the bench stay on the home screen of the press after the launch of an
+  app of ours, in some boots? Answered on 2026-12-14 (cycle 40): `dtvfb_rendered=1`, the diagnostic
+  mode of the framebuffer.** (L37; `docs/facts.md`, "The sideload listed, launched and drawn".)
+  - Measured first: in four boots of six the frame was the home screen as it was at the press, from 12 to
+    25 s after the launch, while the app was launched and active in every boot, 4 to 6 s after the press.
+    `loth32` said that the system held the app in the foreground: it received `right`, `select` and `menu`
+    sent after the frame had stayed, and `menu` made it resign active and put its content on the frame for
+    an instant. The first reading, the shell taking the foreground back, was withdrawn.
+  - Then read in the kernel: in the mode, the framebuffer copies the surface backboardd last drew into only
+    when a new render comes, and a boot logs one line of a hundred copies. An app whose screen is static
+    draws nothing more: the frame stays on the last copy, which is the home screen of the press or the
+    content of the app as the last render fell.
+  - Without the argument (`loth33`, `loth34`, the latter with the payload of the recipe packed again): the
+    app on the frame from +11 s to +90 s and to +68 s, the keys received, `menu` honoured, `TVSettings`
+    and the home screen as before. The recipe no longer packs it.
+  - Not searched further: why the mode was needed for the earlier benches (proof 4 of §0 was measured
+    through it), whether the swap path lacks anything it showed. A screen that draws again is not
+    affected either way.
+
+- **Q112 — what does the Pi 5 show on its HDMI while tvOS runs from the USB SSD? Answered on
+  2026-12-14 (cycle 42): the boot screen of tvOS and then black while no keyboard is attached, the home
+  screen when one is.** (Lot E; `docs/facts.md`, "The USB root on the Pi 5, and what the bench could not
+  see", then "The transceiver of the keyboard on the Pi 5".) Cycle 41: `backboardd` opened the display,
+  seven swaps were logged and `HeadBoard` runs in both boots, and no frame was seen: the capture stick
+  of the PiKVM was off its USB bus since its boot of 2026-12-10 10:06 UTC, and fifteen captures had said
+  "signal" over its placeholder.
+  - Test: the stick back on the hub of the PiKVM (§7.6); one boot of 420 s with `hil run`; frames at
+    +60 s, +130 s and +400 s, compared with the dashboard of QEMU (the home screen at +130 s: 1057
+    colours, mean red 52.23 green 49.41 blue 49.85).
+  - If the frame stays black while the swaps are logged: read, in a boot that writes nothing, the state
+    of the HDMI encoder as the firmware left it (L13).
+  - Then the keys of Lot B on the board (§7.1) and the launch of `TVSettings`: the kill of L35 on the
+    board, and the ping in the first seconds of the lease (8 of 10 answered there on 2026-12-14).
+  - **The finding (cycle 42, the capture stick back on its bus since about 08:47 Atlantic on
+    2026-12-14):** without a keyboard on the board, the boot screen of tvOS (the Apple TV logo and its
+    bar), then black: with the GPU from +95 s, with the software renderer from +165 s; at launchd +5:52
+    (boot +392.9 s) launchd spawns `com.apple.IdleScreen` and the frame goes black (lit 1.35 %). With the
+    transceiver `045e:0745` attached, the home screen of tvOS: with the GPU at boot +112 s, with the
+    software renderer at +160 s at the latest; the tiles with their coloured border and a black inside,
+    the artwork of the apps not drawn, as under QEMU — until a key before the idle screen, with the
+    GPU: then the wallpaper and the large icon of the focused application are drawn (the boot
+    `lotpi8`, the keyboard self-test of the kernel). `HeadBoard`'s flow is the same on the board and
+    under QEMU (11.1.0, `hvf`, `virt` with GICv3: the same 11 mach messages and the same surfaces 18 to
+    27): `HeadBoard`'s flow was never the anomaly of the black frame. The keys of Lot B are on the
+    board, at tvOS's level with the software renderer; the launch of an app from them, and so the kill
+    of L35 on the board, is not measured. **Why the frame needs a keyboard is Q113.**
+
+- **Q113 — does tvOS wait for a keyboard to draw its home screen, or was the attach failing every
+  second the cause?** (Cycle 42; `docs/facts.md`, "The transceiver of the keyboard on the Pi 5".) On the
+  Pi 5 on 2026-12-14, tvOS from the USB SSD: in the boots where no keyboard was attached — the kernel
+  through 0112, whose keyboard attach ended with a USB Transaction Error (completion code 4) at every
+  retry — HDMI showed the boot screen and then black; in the boots where the kernel of 0113 attached the
+  transceiver, the home screen was on the HDMI. Two readings fit what was seen: tvOS draws its home
+  screen only once a keyboard is on the bus, or the attach retried every second kept the screen from
+  being drawn.
+  - **Test:** one boot of the kernel of 0113 with the transceiver unplugged (the author's move: the plug
+    is on the board, §7.7), the frames read as in the test of Q112. The home screen on the HDMI says the
+    failing attach was the cause; a black frame says tvOS waits for a keyboard.
+  - Until it is read, a frame of the home screen on the board is captured with a keyboard on its port:
+    the frames of cycle 42 were.
+
+- **Q114 — what does the GPU of the Pi 5 fault on at the first redraw after the idle screen?**
+  (Cycle 42; L38; `docs/facts.md`, "The transceiver of the keyboard on the Pi 5".) With the renderer
+  of the GPU on the Pi 5, on 2026-12-14, three states were met, and no cause is derived from them:
+  - **The author's key after the idle screen: a fault.** With the GPU (`dtvmetal=2`, without `dtvmetal_software`)
+    on the kernel of 0113 (`logs/uart_20261214-095346.log`, a capture begun at 09:53:46; the run's
+    own capture, `logs/uart_20261214-094445.log`, ended at 09:51:45): the home screen is drawn and
+    stays; after the idle screen (`IdleScreen` spawned at +392.9 s) the author presses the four arrows
+    at 09:57:25 Atlantic (Up, Right, Left, Down: 760 s after the power-on of that boot, 09:44:45);
+    20 key events reach `backboardd`; at its first redraw `backboardd` builds a CoreAnimation pipeline
+    that screen had not used (`com.apple.coreanimation.draw.PBGRABsovXm_TcimA2Xhf_IsrcM1`) and the GPU
+    faults: "dtv gpu: mmu violation hub_sts=0x00000010 client=L2T (0x2e) addr=0x9e25600", then
+    "client=L2T (0x28) addr=0xb170c00", then two "dtv gpu: render timeout". No swap follows and the
+    frame is black.
+  - **A key before the idle screen is taken.** With the GPU on the kernel `lotf29` (patches 0113 and
+    0114; `logs/uart_20261214-110623.log`), the keyboard self-test of the kernel (`dtvhid_test=120`)
+    presses Right Arrow (0x4F) at +182.3 s: swaps 19 to 30 follow within 1.2 s, the next presses
+    follow, no line of "dtv gpu: mmu violation" and none of "render timeout", and the HDMI shows the
+    wallpaper and the large icon of the focused application.
+  - **A simulated press after the idle screen: nothing at all.** With the GPU on the kernel `lotf29`
+    and the self-test at `dtvhid_test=400` (`logs/uart_20261214-111829.log`, the boot `lotpi9`): the
+    idle screen is spawned at boot +396.2 s and the frame goes black (lit 1.78 %); the kernel's
+    simulated press at +462.1 s and the five that followed (one every five seconds) reach `backboardd`
+    ("dtv hid: key 0x07/0x4f down -> 1 client(s)", "dtv fb: backboardd notifications type 5 on"), and
+    nothing follows: no swap, no "dtv gpu: mmu violation", no "render timeout"; the frame stays black.
+  - **So, with the renderer of the GPU, the state after the idle screen is:** one boot with a fault at
+    the presses and one boot with nothing at all at a simulated press; in neither does a key bring the
+    picture back.
+  - **With the software renderer**, the frame did not go black at the idle screen in two boots (the
+    frames kept the statistics of the home screen after the swap that followed `IdleScreen`), and the
+    author's keys at 10:24 and 10:28 Atlantic moved the focus (swaps 14 to 20): it lets the keys
+    through in every state known so far.
+  - **Test 1, run (`lotpi9`):** the self-test with `dtvhid_test=400`, a simulated press after the idle
+    screen. Its result is the third state above: the presses reach `backboardd`, no swap and no line
+    of fault follow, and the frame stays black. The fault of 09:57:25 did not come at that press.
+  - **Test 2, not run:** say which buffer each of the two addresses belongs to in the page tables of
+    the GPU at the fault, with the diagnostics the driver of the GPU already has; or a boot with
+    `dtvgpu` quieter and the pipeline named above.
+  - The row is lifted when, with `dtvmetal=2` and without `dtvmetal_software`, a press after the idle
+    screen is followed by swaps and the frame is not black.
+
+- **Q115 — does tvOS take a mouse? Answered in part on 2026-12-14 (cycle 42): tvOS takes the
+  service, and the reports of the mouse reach `backboardd`; what tvOS does with them is not seen.**
+  (`docs/facts.md`, "The transceiver of the keyboard on the Pi 5".) The transceiver of the board
+  holds a boot mouse on its interface 1 (`0x82`, interrupt IN, 10 bytes, bInterval 1;
+  `logs/uart_20261214-104013.log`), and until patch 0115 the kernel bound its boot keyboard alone.
+  - **The patch (0115; `363e3b7` in the XNU tree, `b3b3c61` in the main repository; the kernel
+    `lotf31`):** the keyboard attach configures the endpoint of the mouse in the same slot (DCI 5),
+    sends SET_PROTOCOL(boot) and SET_IDLE(0) to its interface, queues its transfers and hands each
+    report to the new `mouse` callback of `struct dtv_xhci_ops`; `DtvHIDMouse`, a second
+    `IOHIDEventService` (Generic Desktop, Mouse), is fed by `dtv_hid_mouse_event()`: a relative
+    pointer movement, one button event by button changed, a scroll event for the wheel byte when the
+    transfer carries it. A device without a boot mouse is driven as before. Host fake: 280 checks,
+    0 failed (61 failed before the change). Under QEMU (11.1.0, `hvf`, `-M virt,gic-version=3`,
+    `qemu-xhci` and its `usb-kbd` `0627:0001`, the kernel `lotf31`) a plain keyboard attaches as
+    before and no mouse is bound for it: "keyboard attached (0627:0001, ctrl 0, port 5, slot 1)", and
+    `backboardd` opens both services.
+  - **Measured on the board** (the boot `lotpi11`, `logs/uart_20261214-114257.log`, the software
+    renderer): "mouse configured, slot 1, endpoint 5"; "dtv hid: DtvHIDMouse user client for
+    backboardd" and "dtv hid: DtvHIDMouse open by IOHIDEventServiceUserClient -> ok, 1 client(s)" at
+    +63.506 s, 0.087 s before `backboardd` opens the keyboard. From +162.545 s, 40 reports are
+    logged, all movement ("dtv hid: mouse dx=-13 dy=30 wheel=0 buttons=0x0 -> 1 client(s)"), and
+    each reaches its one client.
+  - **Not seen:** what tvOS does with them — no pointer appeared, and the frame kept the statistics
+    of the home screen. A click or a turn of the wheel was not in the logged reports: the log of the
+    service stopped at its cap of 40 reports.
+  - **The patch of 0116** (`1b2b85f` in the XNU tree, `e01a5ba` in the main repository; the kernel
+    `lotf32`): in `DtvHIDMouse` (`iokit/Kernel/arm/hid/DtvHID.cpp`), past that cap, a report whose
+    buttons or wheel differ from the report before is still logged, 200 times at most. No host fake
+    covers the HID services: kernel-only code.
+  - **Test:** the boot `lotpi12` (`logs/uart_20261214-115743.log`, power-on 11:57:47 Atlantic, the
+    software renderer) carries the kernel of 0116: "mouse configured, slot 1, endpoint 5", and the
+    home screen at boot +139 s. What is left is a click and a turn of the wheel in a boot on that
+    kernel, with the mouse moved, clicked and wheeled; the lines of the service for each — the ones
+    kept past the cap — and the frames before and after. A click or a turn of the wheel past the cap
+    is not measured at the time of this writing. A pointer, a focus that moves or a scroll says what
+    tvOS does with a mouse.

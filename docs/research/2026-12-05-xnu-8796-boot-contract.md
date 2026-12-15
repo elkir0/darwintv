@@ -22,7 +22,7 @@ Four names in the brief do not exist in this tree:
 - `FlattenDeviceTree` and `kernelHeaderOffset`: `rg -i` finds no such symbol.
 - `__PHYS_BASE` and `ml_static_vtophys`: absent; the counterpart is `ml_static_vtop`.
 
-`X` below = `/Users/anthony/dev/darwinTV/third_party/xnu`. Nothing was modified.
+`X` below = `third_party/xnu`. Nothing was modified.
 
 ## 1. Entry contract (`X/osfmk/arm64/start.s`)
 
@@ -266,7 +266,7 @@ Uncertain, because the tree shows no precedent:
 - PA-width handling in `X/osfmk/arm/pmap/pmap.c` and the `PE_parse_boot_argn` parser were not read.
 - Secondary CPU bring-up and the interrupt path compiled for BCM2837 were not traced.
 
-**Files**: all under `/Users/anthony/dev/darwinTV/third_party/xnu/`:
+**Files**: all under `third_party/xnu/`:
 - `osfmk/arm64/start.s`, `osfmk/arm64/arm_vm_init.c`, `osfmk/arm64/proc_reg.h`, `osfmk/arm64/machine_routines.c`, `osfmk/arm64/cpu.c`, `osfmk/arm64/machine_routines_asm.s`, `osfmk/arm64/genassym.c`, `osfmk/arm/arm_init.c`, `osfmk/arm/machine_routines_common.c`, `osfmk/kern/startup.c`, `osfmk/vm/vm_resident.c`, `osfmk/mach/arm/vm_param.h`, `osfmk/arm/pmap/pmap.c`, `osfmk/arm/pmap/pmap.h`, `osfmk/conf/Makefile`
 - `pexpert/arm/pe_init.c`, `pexpert/arm/pe_identify_machine.c`, `pexpert/arm/pe_serial.c`, `pexpert/arm/pe_fiq.c`, `pexpert/arm/pe_bootargs.c`, `pexpert/gen/device_tree.c`, `pexpert/pexpert/device_tree.h`
 - `pexpert/pexpert/arm64/boot.h`, `pexpert/pexpert/arm64/BCM2837.h`, `pexpert/pexpert/arm64/board_config.h`, `pexpert/pexpert/arm64/VMAPPLE.h`, `pexpert/pexpert/arm64/H13.h`, `pexpert/pexpert/arm64/Makefile`

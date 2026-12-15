@@ -9,9 +9,10 @@ reproduce, say so in an issue.
 
 ## Can it run Apple TV apps, Netflix or Apple TV+?
 
-No, and it will not. The boot stops at tvOS's first-setup screen, which waits on FairPlay, Apple's
-DRM. This project does not circumvent FairPlay, activation or any DRM, and never talks to Apple's
-servers ([legal](legal.md)). It is not an Apple TV replacement.
+No, and it will not. The bench reaches the home screen of tvOS 16.6 on a Pi 5 ([proofs](proofs.md)),
+and no app is launched from it; nothing here plays protected content. This repository carries no
+FairPlay, activation or DRM circumvention code, and talks to no Apple server ([legal](legal.md)).
+It is not an Apple TV replacement.
 
 ## Can I download an image and try it?
 

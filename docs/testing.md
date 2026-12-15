@@ -103,7 +103,7 @@ copy, power-cycle, capture, grep. That is how you stop doing this by hand.
 
 Do not boot the full userland to test a GIC change. Add a **test mode**:
 
-- boot args: `debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress`
+- boot args: `debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress`
 - a `test=` boot argument, or a `DARWINTV_TEST` kernel option, selects a stage;
 - the stage prints `TEST:PASS <name>` or `TEST:FAIL <name> <reason>` and halts/resets;
 - the host waits for the marker and fails the job.

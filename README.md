@@ -11,28 +11,35 @@
   </p>
 </div>
 
-> **This is the active fork of [Vincas94/darwintv](https://github.com/Vincas94/darwintv).**
-> DarwinTV was started there; the work on real hardware happens here since 2026-12-05, and all of
-> it is offered upstream ([#13](https://github.com/Vincas94/darwintv/pull/13),
-> [#14](https://github.com/Vincas94/darwintv/pull/14)). See [Origin and credits](#origin-and-credits).
+> **This is the HIL lab of [Vincas94/darwintv](https://github.com/Vincas94/darwintv).**
+> `Vincas94/darwintv` remains the canonical upstream; this repository is the downstream hardware lab,
+> where the bring-up runs on a real Raspberry Pi 5 and is ahead of what upstream has merged.
+> [ADR 0010](docs/decisions/0010-downstream-hil-lab.md) records the relationship, and the work is
+> offered upstream as [#13](https://github.com/Vincas94/darwintv/pull/13) and
+> [#14](https://github.com/Vincas94/darwintv/pull/14). See [Origin and credits](#origin-and-credits).
 
-## Where it stands (2026-12-08)
+## Where it stands (2026-12-14)
 
-On a stock Raspberry Pi 5 (4 GB, rev 1.1, its EEPROM bootloader never updated; only its boot order
-set to try the network first), with a serial cable and an HDMI screen:
+On a Raspberry Pi 5 (4 GB, rev 1.1, its EEPROM bootloader never updated; only its boot order set to
+try the network first), with a serial cable, a keyboard and an HDMI screen:
 
-| Date | What runs on the board | Details |
+| Date | What runs on the board | Proof |
 |---|---|---|
 | 2026-12-06 | XNU (`xnu-8796.141.3` + our patches) boots to a root shell on the serial console | [walls](docs/walls.md) |
-| 2026-12-07 | Apple's own `launchd` of tvOS 16.6 is process 1 and starts the tvOS daemons | gate G1b |
+| 2026-12-07 | Apple's own `launchd` of tvOS 16.6 is process 1 and starts the tvOS daemons | [proofs](docs/proofs.md), milestone 4 |
 | 2026-12-07 | the whole tvOS root is read off the microSD card by an SDHCI driver of ours; every boot task of `launchd` passes; `backboardd` presents frames on HDMI | patches 0049–0067 |
 | 2026-12-08 | the V3D 7.1 GPU clears the HDMI frame through Mesa's `v3d` driver, running on tvOS over a GPU driver in our kernel (1920×1080 in 7.8 ms) | gate G2a |
-| 2026-12-08 | **tvOS's CoreAnimation draws its boot screen through the GPU**: Apple's Metal → a Metal device of ours → AIR → NIR → Mesa `v3d` → our kernel driver → V3D | gate G2b |
+| 2026-12-08 | tvOS's CoreAnimation draws its boot screen through the GPU: Apple's Metal → a Metal device of ours → AIR → NIR → Mesa `v3d` → our driver → V3D | gate G2b |
+| 2026-12-14 | the root of tvOS is a USB SSD: 168.5 MiB/s, `hfs: mounted TVOS` 8.3 s after the banner of XNU | `logs/uart_20261214-073055.log`, `-080423.log` |
+| 2026-12-14 | `en0` comes up over the RP1's Cadence GEM at 1000 Mb/s full duplex; tvOS's own client takes a DHCP lease and the pings are answered | `logs/uart_20261214-080423.log`; the lease and the ping were read on the PiKVM |
+| 2026-12-14 | a USB keyboard attaches on the xHCI of the RP1, and its keys reach `backboardd` | `logs/uart_20261214-092205.log`, `-104013.log` |
+| 2026-12-14 | **the home screen of tvOS is on HDMI**; the keys scroll it and move the focus; the mouse is bound | `logs/uart_20261214-104013.log`, `-111829.log`; the captures of [docs/proofs.md](docs/proofs.md) |
 
-What it does **not** do yet: no setup screen or home screen (the boot stops at a wall described
-below), one CPU only, no USB, no Ethernet, no Wi-Fi, no Bluetooth, no input device. The boot is
-slow: about a minute and a half to the first frame. Everything that fell and everything that still stands is in
-**[docs/walls.md](docs/walls.md)**, with the evidence for each line.
+What it does **not** do yet: no app is launched from the home screen (the press of `Enter` is not
+measured), no click and no turn of the wheel, and a redraw through the GPU after the idle screen
+faults ([`docs/limits.md`](docs/limits.md), L38). The Wi-Fi and Bluetooth of the BCM2712, the 40-pin
+GPIO and the audio stack have no driver of theirs. Everything that fell and everything that still
+stands is in **[docs/walls.md](docs/walls.md)**, with the evidence for each line.
 
 ## Help wanted
 
@@ -41,26 +48,25 @@ the Raspberry Pi, XNU/IOKit, or Mesa:
 
 | Track | Why it matters |
 |---|---|
-| PCIe root complex and RP1 | the gate to USB, Ethernet and GPIO; since 2026-12-08 the link can be inherited from the bootloader (`pciex4_reset=0`) |
-| Ethernet (RP1, Cadence GEM) | network for tvOS, and a faster dev loop |
-| USB host (RP1, 2× DWC3) | keyboards, storage, a remote |
+| The GPU after the idle screen | L38: the keys reach the shell, the first redraw through the GPU faults |
 | Wi-Fi and Bluetooth (on BCM2712) | wireless, and the tvOS remote over Bluetooth |
-| Input for tvOS | nothing can drive the interface yet |
-| SMP and IOKit interrupts | the kernel runs on one core of four |
+| 40-pin GPIO | nothing drives it yet |
 | SD card: DMA, high speed, writes | the root is read by the CPU (PIO), at 25 MHz, read-only |
-| GPU and display | asynchronous submissions, the per-frame copy done by the CPU |
+| Audio | the audio plug-in is moved out of the HAL, which is what ended `mediaserverd`'s crash loop |
+| The macOS route | the kernel builds and boots a macOS 13.5 userland to a shell (the M-series notes in `docs/research/`) |
 
 Each track has its state, its entry points, its open questions and how to test it in
 **[docs/help-wanted.md](docs/help-wanted.md)**. Open a discussion or an issue naming the track
 before you start, so two people do not write the same driver.
 
-## The wall in front: FairPlay
+## What the repository carries
 
-After the boot screen, tvOS launches its first-setup application (`Setup`). `Setup` waits on
-`lockdownd`, and `lockdownd` waits on an answer from FairPlay, Apple's DRM. **This project does not
-circumvent FairPlay, activation, or any other DRM, contacts no Apple server, and will not merge code
-that does.** The work continues on everything that does not depend on that wall: the hardware above,
-the boot time, and the daemons that still crash. See [docs/legal.md](docs/legal.md).
+This repository carries no FairPlay, activation or DRM circumvention code or documentation, and
+contacts no Apple server ([ADR 0010](docs/decisions/0010-downstream-hil-lab.md), [`SECURITY.md`](SECURITY.md)).
+What it publishes of the bench is raw: the serial logs of the boots and the captures of the screen,
+as they were taken. The images the bench boots are built outside the repository, and the work that
+answers the activation question of tvOS is not here and will not be merged. See
+[docs/legal.md](docs/legal.md).
 
 ## How it boots
 
@@ -68,9 +74,11 @@ the boot time, and the daemons that still crash. See [docs/legal.md](docs/legal.
 BCM2712 boot ROM → EEPROM bootloader (network or microSD)
   └─ DarwinTV loader (bootloader/): reads the firmware's device tree, builds an Apple Device Tree
      and boot_args, EL2 → EL1, jumps to XNU
-      └─ XNU xnu-8796.141.3 + patches/0001–0074
+      └─ XNU xnu-8796.141.3 + patches/0001–0116
           ├─ PL011 console, GICv2 + timer, PRNG, memory map of the Pi 5
-          ├─ SDHCI driver → the HFS+ root of tvOS 16.6 on the microSD card
+          ├─ SDHCI driver → the HFS+ root of tvOS 16.6 on the microSD card, or USB storage
+          │  (BOT/SCSI on the xHCI of the RP1) → the same root on a USB SSD
+          ├─ DtvPCIe, DtvXHCI and DtvEthernet: RP1 behind PCIe, a keyboard, a mouse, `en0`
           ├─ IOMobileFramebuffer, IOSurface and a scaler, in software → the HDMI framebuffer
           ├─ DtvV3D: a driver for the V3D 7.1 GPU
           └─ launchd (Apple) → backboardd (Apple) → CoreAnimation (Apple)
@@ -94,9 +102,13 @@ Common questions (is it real, is it legal, can it play Netflix): [docs/faq.md](d
   the plan, the decisions 0001 to 0009, the bare-metal loader, the Apple Device Tree writer, the
   IPSW and payload tools, the documentation skeleton and the CI. This fork builds on all of it.
 - **Since 2026-12-05, [@elkir0](https://github.com/elkir0)**: the hardware bench, the kernel patch
-  series 0014 to 0074, the SD card and GPU drivers, the tools that build a tvOS root, the Metal path.
-  It is offered upstream as Vincas94/darwintv#13 and #14; the upstream repository has been quiet
-  since 2026-11-22, so the work continues here, and it can go back the day upstream wants it.
+  series 0014 to 0116, the SD card, PCIe, USB, Ethernet and GPU drivers, the tools that build a tvOS
+  root, the Metal path. It is offered upstream as Vincas94/darwintv#13 and #14, and it can go back
+  the day upstream wants it.
+- **The two maintainers** are [@Vincas94](https://github.com/Vincas94), who owns the canonical
+  upstream, its documentation, loader and releases, and [@elkir0](https://github.com/elkir0), who
+  keeps this lab. [`MAINTAINERS.md`](MAINTAINERS.md) says which area each one reviews, and
+  [`GOVERNANCE.md`](GOVERNANCE.md) how decisions are made.
 - Ported or adapted, with their licenses kept:
   [ios-sweet](https://github.com/dipa-studio/ios-sweet) (MIT),
   [HakiOS](https://github.com/oosexgang/hakios-xnu-kernel) (MIT / APSL-2.0: the Metal device and

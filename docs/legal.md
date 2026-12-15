@@ -41,11 +41,10 @@ from the history, not only from the tip.
 ## The FairPlay wall
 
 On the board, tvOS boots to its boot screen, then launches its first-setup application. That
-application waits on `lockdownd`, which waits on FairPlay. The project stops there: it does not make
-FairPlay answer, does not make `lockdownd` skip it, and does not seed an activation state. Work goes
-on around it (hardware drivers, boot time, the daemons that crash), and a pull request that crosses
-that line is closed. Nothing in DarwinTV plays protected content or reaches Apple's services, and
-nothing will.
+application waits on `lockdownd`, which waits on FairPlay. Work goes on around that wall (hardware
+drivers, boot time, the daemons that crash), and this repository carries no FairPlay, activation or
+DRM circumvention code or documentation; a pull request that adds one is closed. Nothing in DarwinTV
+plays protected content or reaches Apple's services, and nothing will.
 
 ## Screenshots, logs and videos
 

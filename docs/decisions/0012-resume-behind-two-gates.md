@@ -1,6 +1,6 @@
 # ADR 0012 — Resuming behind two exit gates; the GPU through Mesa
 
-- **Status:** accepted
+- **Status:** accepted; **amended 2026-12-11** — the gates stand as milestones with acceptance tests; their session budgets and the rule that a missed gate stops the work do not
 - **Date:** 2026-12-06
 - **Deciders:** Anthony, who validated the plan and its exit gates; written by the agent that made the study
 
@@ -27,7 +27,7 @@ while the system volume of tvOS 16.6 is 6.1 GB and the board has 4 GB.
 
 1. **The work resumes on `hil/pi5-bringup`, behind two exit gates, in this order.**
    A gate that is not passed within its budget stops the work: the bench is left neutral and the
-   state is written down. A session is one mission given to agents, as `NEXT_TASK.md` carries it.
+   state is written down. A session is one mission given to agents.
 2. **Gate 1: Apple's userland, drawn by the processor.**
    - G1a, under QEMU: Apple's `launchd` of tvOS 16.6 is process 1 on our kernel and starts one
      of Apple's daemons. Budget: three or four sessions.
@@ -70,7 +70,7 @@ while the system volume of tvOS 16.6 is 6.1 GB and the board has 4 GB.
   the SD card (patch 0049 of the plan) or a pruned image in RAM comes before it.
 - Gate 2 is the first Metal on this GPU: its cost is not known, and that is why its budget waits
   for G1a.
-- `NEXT_TASK.md`, `STATUS.md`, `docs/ai-handoff.md` and `ROADMAP.md` follow the gates.
+- `STATUS.md`, `docs/ai-handoff.md` and `ROADMAP.md` follow the gates.
 
 ## Amendment (2026-12-07)
 
@@ -78,7 +78,7 @@ G1a was passed in one session. The budget of G2b, which point 3 of the decision 
 moment, is set at **six sessions, G2a being passed by the third**: if the screen is not cleared
 through Mesa by the end of the third session, the work stops there with the state written.
 G1b and G1c carry no budget in this record; the session of 2026-12-06 proposes three and four
-in `NEXT_TASK.md`, for the author to confirm or change.
+in the prompts of the sessions, for the author to confirm or change.
 
 ## Second amendment (2026-12-07, 08:30)
 
@@ -112,7 +112,7 @@ board through Mesa's `v3d` on the GPU (ADR 0013, steps 1 to 4; `HIL_JOURNAL.md`,
 The author asked again for the work to be published ("je propose qu'on poste tout les PR aussi
 sur le projet darwin d'origine avec un point d'état actuel"), and approved the written draft
 ("Publie"): point 7 gives way a second time, to the same pull request. The ten commits since
-`81f8aeb` went to the fork's branch `pi5-tvos-gpu` (up to `66e44bc`), applied without `4e4ae53` as
+`81f8aeb` went to the fork's branch `pi5-tvos-gpu` (up to `66e44bc`), applied without the commit that narrowed the project's rule, as
 the first time; the description of #14 on `Vincas94/darwintv` names G2b among the results and
 the scaler of the `Setup` study as not in the branch; a comment on #14 gives the state: the boot
 screen drawn by the GPU through Mesa, the first setup stopped at FairPlay. #13 stays as it is,

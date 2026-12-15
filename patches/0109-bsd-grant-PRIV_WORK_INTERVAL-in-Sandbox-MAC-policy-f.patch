@@ -1,0 +1,96 @@
+From 041c3a2dfc66b7b5fcc24d884dfe01d6637031ea Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Sun, 13 Dec 2026 20:03:19 -0400
+Subject: [PATCH 109/109] bsd: grant PRIV_WORK_INTERVAL in Sandbox MAC policy
+ for UIKit apps (L34)
+
+Privileges for non-root processes come from MACF policies via
+priv_check_cred -> mac_priv_grant; on tvOS/iOS Sandbox and AMFI grant
+them.  Without a grant, unprivileged UIKit apps (uid 501, e.g. HeadBoard
+and TVSettings) fail work_interval_ctl(WORK_INTERVAL_OPERATION_CREATE2)
+with EPERM (1) on the first focus update and abort with
+NSInternalInconsistencyException: Failed to create work interval (L34).
+
+Add .mpo_priv_grant (amfi_static_sandbox_priv_grant) to dtv_sandbox_conf
+to grant PRIV_WORK_INTERVAL and log the first denial of any other
+privilege per process name (bounded 64-entry table with atomic
+publication).
+
+Ported from dipa-studio/ios-sweet patch 0064, sweet-priv-work-interval
+(MIT licence, Copyright (c) 2026 dipa-studio): bsd/kern/sweet_amfi.c.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ bsd/kern/amfi_static.c | 47 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/bsd/kern/amfi_static.c b/bsd/kern/amfi_static.c
+index 520a091..16f50c3 100644
+--- a/bsd/kern/amfi_static.c
++++ b/bsd/kern/amfi_static.c
+@@ -35,6 +35,7 @@
+ #include <mach/kern_return.h>
+ #include <sys/codesign.h>
+ #include <sys/mount.h>
++#include <sys/priv.h>
+ #include <sys/proc.h>
+ #include <sys/systm.h>
+ #include <sys/vnode.h>
+@@ -306,8 +307,54 @@ amfi_static_sandbox_syscall(struct proc *p, int call, __unused user_addr_t arg)
+ 	}
+ }
+ 
++/*
++ * Privileges for non-root processes come from MAC policies (priv_check_cred ->
++ * mac_priv_grant); on tvOS/iOS Sandbox and AMFI grant them.  Without a grant,
++ * UIKit apps (uid 501, e.g. HeadBoard) abort in CoreAnimation/UIKit update
++ * setup on the first focus move: work_interval_create(CA_CLIENT) fails with
++ * EPERM ("Failed to create work interval").  Grant PRIV_WORK_INTERVAL and log
++ * the first denial of any other privilege per process name.
++ *
++ * Ported from dipa-studio/ios-sweet 0064, sweet-priv-work-interval (MIT,
++ * Copyright (c) 2026 dipa-studio): bsd/kern/sweet_amfi.c.
++ */
++#define DTV_PRIV_LOG_MAX        64
++static struct {
++	int  priv;
++	char name[20];
++} dtv_priv_logged[DTV_PRIV_LOG_MAX];
++static unsigned int dtv_priv_logged_count;
++
++static int
++amfi_static_sandbox_priv_grant(__unused kauth_cred_t cred, int priv)
++{
++	if (priv == PRIV_WORK_INTERVAL) {
++		return 0;
++	}
++	char name[20];
++	proc_selfname(name, sizeof(name));
++	unsigned int n = __atomic_load_n(&dtv_priv_logged_count, __ATOMIC_ACQUIRE);
++	if (n > DTV_PRIV_LOG_MAX) {
++		n = DTV_PRIV_LOG_MAX;
++	}
++	for (unsigned int i = 0; i < n; i++) {
++		if (__atomic_load_n(&dtv_priv_logged[i].priv, __ATOMIC_ACQUIRE) == priv &&
++		    strncmp(dtv_priv_logged[i].name, name, sizeof(name)) == 0) {
++			return EPERM;
++		}
++	}
++	unsigned int slot = __atomic_fetch_add(&dtv_priv_logged_count, 1, __ATOMIC_ACQ_REL);
++	if (slot < DTV_PRIV_LOG_MAX) {
++		strlcpy(dtv_priv_logged[slot].name, name, sizeof(dtv_priv_logged[slot].name));
++		__atomic_store_n(&dtv_priv_logged[slot].priv, priv, __ATOMIC_RELEASE);
++		printf("sandbox: %s privilege %d denied\n", name, priv);
++	}
++	return EPERM;
++}
++
+ static const struct mac_policy_ops amfi_static_sandbox_mac_ops = {
+ 	.mpo_policy_syscall = amfi_static_sandbox_syscall,
++	.mpo_priv_grant = amfi_static_sandbox_priv_grant,
+ };
+ 
+ /* Neither const nor static, for the reason of amfi_policy_conf. */
+-- 
+2.52.0
+

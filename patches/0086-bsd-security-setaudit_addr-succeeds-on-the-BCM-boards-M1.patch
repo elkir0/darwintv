@@ -1,0 +1,51 @@
+From 807f6ef727e927e5c5b12e0680f2934638e45dd9 Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Wed, 9 Dec 2026 21:19:41 -0400
+Subject: [PATCH] bsd, security: setaudit_addr() succeeds on the BCM boards
+ (M1)
+
+A macOS launchd calls setaudit_addr() in its first second, and asserts on
+the error; with pid 1 gone the kernel panics (M1, launchd + 89116, errno
+0x4e = ENOSYS).  Apple's arm64 SECURITY_BASE does not carry config_audit,
+so no audit trail exists in this kernel to put the record in; the MacOSX
+platform configuration is the one that has the subsystem.
+
+Accept the record and record nothing, on the two BCM boards only: the
+same kind of stand-in as the AMFI policy (0047) and the software key
+store (0062), and the marker of the W3 work of the report (a kernel
+built as MacOSX).  Every other board keeps ENOSYS.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ bsd/security/audit/audit_syscalls.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/bsd/security/audit/audit_syscalls.c b/bsd/security/audit/audit_syscalls.c
+index 47bf886..b592b91 100644
+--- a/bsd/security/audit/audit_syscalls.c
++++ b/bsd/security/audit/audit_syscalls.c
+@@ -1293,7 +1293,21 @@ setaudit_addr(proc_t p, struct setaudit_addr_args *uap, int32_t *retval)
+ {
+ #pragma unused(p, uap, retval)
+ 
++#if defined(BCM2837) || defined(BCM2712)
++	/*
++	 * DarwinTV (M1): a macOS launchd calls setaudit_addr() in its first
++	 * second and asserts on a failure, which takes pid 1 and the machine
++	 * down.  Apple's arm64 configuration (SECURITY_BASE of
++	 * config/MASTER.arm64) does not carry config_audit, so this kernel
++	 * builds no audit trail to put the record in — the MacOSX platform
++	 * configuration is the one that does.  Accept the record, record
++	 * nothing: a stand-in of the same kind as the AMFI and key store ones,
++	 * until the kernel is built as MacOSX (the report's W3).
++	 */
++	return 0;
++#else
+ 	return ENOSYS;
++#endif
+ }
+ 
+ int
+-- 
+2.52.0
+

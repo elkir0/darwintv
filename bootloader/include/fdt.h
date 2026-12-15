@@ -217,5 +217,11 @@ void fdt_framebuffer(const struct fdt *fdt, uint64_t ram_end, const struct fdt_w
 		     struct fdt_framebuffer *out);
 /* Prints the framebuffer the kernel is given, or why none: one "fb:" line. */
 void fdt_framebuffer_report(const struct fdt_framebuffer *fb);
+/*
+ * Reads the 6-byte unicast Ethernet MAC address the firmware wrote into the tree
+ * (via /aliases/ethernet0 or /axi/pcie@1000120000/rp1/ethernet@100000, property
+ * local-mac-address). Returns 1 if found and valid, 0 otherwise. No output.
+ */
+int fdt_ethernet_mac(const struct fdt *fdt, uint8_t mac[6]);
 
 #endif /* DARWINTV_FDT_H */

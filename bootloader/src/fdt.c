@@ -1821,3 +1821,53 @@ void fdt_report(const struct fdt *fdt)
 	report_cpus(fdt);
 	report_uart(fdt);
 }
+
+static int mac_is_valid(const uint8_t mac[6])
+{
+	uint8_t or_all;
+	uint8_t and_all;
+
+	if ((mac[0] & 0x01u) != 0u) {
+		return 0;
+	}
+	or_all = (uint8_t)(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]);
+	and_all = (uint8_t)(mac[0] & mac[1] & mac[2] & mac[3] & mac[4] & mac[5]);
+	return or_all != 0u && and_all != 0xffu;
+}
+
+static int read_node_mac(const struct fdt *fdt, const char *path, uint8_t mac[6])
+{
+	int node;
+	struct fdt_prop prop;
+	unsigned int i;
+
+	node = fdt_path(fdt, path);
+	if (node < 0) {
+		return 0;
+	}
+	if (fdt_prop(fdt, node, "local-mac-address", &prop) == 0 || prop.len != 6) {
+		return 0;
+	}
+	for (i = 0; i < 6u; i++) {
+		mac[i] = prop.data[i];
+	}
+	return mac_is_valid(mac);
+}
+
+int fdt_ethernet_mac(const struct fdt *fdt, uint8_t mac[6])
+{
+	int aliases;
+	struct fdt_prop prop;
+
+	if (fdt == 0 || mac == 0) {
+		return 0;
+	}
+	aliases = fdt_path(fdt, "/aliases");
+	if (aliases >= 0 && fdt_prop(fdt, aliases, "ethernet0", &prop) != 0 && prop.len > 1 &&
+	    prop.data[prop.len - 1] == '\0') {
+		if (read_node_mac(fdt, (const char *)prop.data, mac) != 0) {
+			return 1;
+		}
+	}
+	return read_node_mac(fdt, "/axi/pcie@1000120000/rp1/ethernet@100000", mac);
+}

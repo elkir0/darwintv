@@ -357,6 +357,12 @@ class Driver:
         assert found is not None, line
         return int(found[1], 16)
 
+    def in_ram(self, tree: bytes, base: int) -> int:
+        line = self.run(tree, "in-ram", hex(base))
+        found = re.fullmatch(r"base in ram: (0x[0-9a-f]+)\n", line)
+        assert found is not None, line
+        return int(found[1], 16)
+
     def cells(self, tree: bytes, path: str, prop: str) -> int | None:
         """The effective cells of a node; None when no node declares them."""
         line = self.run(tree, "cells", path, prop)
@@ -790,6 +796,24 @@ def test_without_a_bank_that_holds_the_kernel_the_window_is_all_there_is(driver:
     assert driver.limit(build(bench_tree(banks=((0x0, 0x2000000),))), BENCH_BASE, 0x1000000) == (
         BENCH_BASE + 0x1000000
     )
+
+
+def test_a_base_outside_every_bank_is_not_in_ram(driver: Driver) -> None:
+    # QEMU's virt, 2 GiB from 0x40000000 as its tree says when the smoke job of
+    # the CI boots it, with the payload of that job: one packed with the
+    # defaults of the Pi 5, whose RAM starts at 0.
+    virt = build(bench_tree(banks=((0x40000000, 0x80000000),)))
+    assert driver.in_ram(virt, BENCH_BASE) == 0
+    assert driver.in_ram(virt, 0x40000000) == 1
+    assert driver.in_ram(virt, 0xBFFFFFFF) == 1
+    assert driver.in_ram(virt, 0xC0000000) == 0
+    # The bench: the first bank from 0, a second one above it.
+    assert driver.in_ram(build(bench_tree()), BENCH_BASE) == 1
+
+
+def test_without_a_bank_or_a_tree_nothing_says_the_base_is_outside(driver: Driver) -> None:
+    assert driver.in_ram(build(Node("", {})), BENCH_BASE) == 1
+    assert driver.in_ram(b"\0" * 64, BENCH_BASE) == 1
 
 
 def initrd_chosen(address_cells: int, start_width: int | None, end_width: int | None) -> bytes:

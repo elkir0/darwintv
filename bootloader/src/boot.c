@@ -332,6 +332,16 @@ void boot_handoff(const struct fdt *fdt, uint64_t dtb, const struct payload_info
 	     adt_put_u64_at(adt, "/chosen/memory-map", "RAMDisk", 1, root.size) == 0)) {
 		fail("ADT lacks /chosen/memory-map/RAMDisk of 16 bytes");
 	}
+	{
+		uint8_t *dst_mac = adt_prop(adt, "/arm-io/pcie2", "local-mac-address", &len);
+		uint8_t mac[6];
+
+		if (dst_mac != 0 && len == 6 && fdt_ethernet_mac(fdt, mac) != 0) {
+			for (i = 0; i < 6u; i++) {
+				dst_mac[i] = mac[i];
+			}
+		}
+	}
 
 	/* 4. boot_args, right behind the ADT. */
 	if (info->cmdline_size == 0 || info->cmdline_size > BOOT_LINE_LENGTH ||

@@ -57,6 +57,7 @@ void loader_main(uint64_t dtb)
 	uint64_t ctr;
 	uint64_t mmfr1;
 	uint64_t isar0;
+	uint64_t isar1;
 	uint64_t pfr0;
 	uint32_t secondaries;
 	uint32_t core;
@@ -83,6 +84,14 @@ void loader_main(uint64_t dtb)
 	 * seed for the kernel's random numbers is no entropy source; this is what the
 	 * core has. */
 	__asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+	/* AArch64 Instruction Set Attribute Register 1: the features that decide
+	 * whether an instruction of ARMv8.3 is architectural on this core --
+	 * JSCVT, FJCVTZS, bits [19:16] (1: implemented); LRCPC, LDAPUR and
+	 * STLUR, bits [23:20] (1: RCpc, 2: RCpc plus the unscaled literals);
+	 * FCMA, FCMLA and FCADD, bits [27:24] (1: implemented). The kernel
+	 * publishes these to userland in the commpage (commpage.c, isar1);
+	 * this is what the core says. */
+	__asm__ volatile("mrs %0, id_aa64isar1_el1" : "=r"(isar1));
 	/* AArch64 Processor Feature Register 0: the exception levels of this core,
 	 * EL3 to EL0 in bits [15:12] to [3:0] (1: implemented), and its floating
 	 * point and AdvSIMD in bits [19:16] and [23:20]. The loader dropped to EL1
@@ -110,6 +119,8 @@ void loader_main(uint64_t dtb)
 	pl011_put_hex(PL011_BASE, mmfr1);
 	pl011_puts(PL011_BASE, "\nisar0:   ");
 	pl011_put_hex(PL011_BASE, isar0);
+	pl011_puts(PL011_BASE, "\nisar1:   ");
+	pl011_put_hex(PL011_BASE, isar1);
 	pl011_puts(PL011_BASE, "\npfr0:    ");
 	pl011_put_hex(PL011_BASE, pfr0);
 	pl011_puts(PL011_BASE, "\nmpidr:   ");
@@ -164,6 +175,9 @@ void loader_main(uint64_t dtb)
 
 	if (payload_validate(payload, PAYLOAD_MAX_SIZE, &info)) {
 		payload_print(&info);
+		/* The words the smoke job of the CI reads: the payload is checked,
+		 * and the loader of the upstream stops here. */
+		pl011_puts(PL011_BASE, "payload valid\n");
 		boot_handoff(fdt_ok ? &fdt : 0, dtb, &info, have_initrd ? &initrd : 0);
 	} else {
 		pl011_puts(PL011_BASE, "no valid payload at ");

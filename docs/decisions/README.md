@@ -15,6 +15,7 @@ the boot medium, the test strategy, the XNU pin, or the legal boundary.
 | [0008](0008-ethernet-first.md) | Ethernet/TFTP as the primary hardware loop |
 | [0009](0009-bcm2712-backport.md) | Backport BCM2712 to `xnu-8796.141.3`; 16 KiB pages; GICv2 first |
 | [0010](0010-port-from-the-ecosystem.md) | Port the patches of `ios-sweet` and the others instead of deriving them; supersedes point 4 of 0001 |
+| [0010](0010-downstream-hil-lab.md) | Canonical upstream + downstream HIL lab; staged PRs; security stand-ins out of main |
 | [0011](0011-the-root-for-tvos-two-roads.md) | The root for tvOS: Apple's own kexts prelinked behind gates first; the HFS+ root of 0010 kept whole until B2 passes |
 | [0012](0012-resume-behind-two-gates.md) | The work resumes behind two exit gates: Apple's userland drawn by the processor, then the GPU through Mesa; a local `BNCH` |
 

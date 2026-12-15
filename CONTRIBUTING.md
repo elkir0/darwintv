@@ -1,34 +1,23 @@
 # Contributing to DarwinTV
 
 Thanks for helping. This is a research project; correctness, reproducibility and a clear
-paper trail matter more than speed. The project lives at
-[elkir0/darwintv](https://github.com/elkir0/darwintv), the active fork of
-[Vincas94/darwintv](https://github.com/Vincas94/darwintv), where it was started.
+paper trail matter more than speed.
 
-## Where to start
+## Scope
 
-1. Read [`README.md`](README.md), then [`docs/walls.md`](docs/walls.md): what works on the board, what
-   does not, and why.
-2. Pick a track in [`docs/help-wanted.md`](docs/help-wanted.md) (PCIe and RP1, Ethernet, USB, Wi-Fi,
-   Bluetooth, input, SMP, the SD card, the GPU, tooling) and open an issue with the
-   "Take a porting track" form, or a discussion, **before** you start. One person per driver at a time.
-3. Read [`AGENTS.md`](AGENTS.md) ("Hard rules") and [`docs/legal.md`](docs/legal.md).
+Good first contributions:
 
-Also welcome:
+- hardware facts and corrections (with a source: DTS line, datasheet page, or serial log),
+- host-side tools (`tools/adt`, `tools/ipsw`, `tools/rootfs`),
+- documentation and ADRs,
+- loader and driver code that can be tested under QEMU,
+- reproductions and failure reports from real Pi 5 hardware.
 
-- hardware facts and corrections, with a source (DTS line, datasheet page, or serial log),
-- reproductions of a milestone on your own Pi 5 ([`docs/proofs.md`](docs/proofs.md)), successful or not,
-- host-side tools (`tools/`) and documentation.
+Out of scope:
 
-## Out of scope
-
-These pull requests are closed, whatever else they do:
-
-- Apple files of any kind: IPSWs, kernelcaches, kexts, the dyld cache, frameworks, binaries,
-  firmware, device trees, shaders, assets, keys, tickets or activation material,
-- built images that contain them (`payload.bin`, root or card images),
-- code that circumvents FairPlay, activation or any DRM, or that talks to Apple's servers,
-- code copied from GPL projects (the Linux drivers may be read to learn the hardware, not copied).
+- distributing Apple IPSWs, kernelcaches, device trees, userland, keys or activation material,
+- bypassing activation/DRM or Apple's security model,
+- "make it look like an iPhone to Apple's servers".
 
 ## Development setup
 
@@ -72,6 +61,18 @@ We do **not** keep a 175 MB XNU fork in this repository.
 
 Patches derived from XNU are APSL-2.0. Keep Apple's copyright notices.
 
+## HIL lab and security stand-ins
+
+- The downstream HIL lab (`elkir0/darwintv`) may carry experimental patches, including stand-ins
+  for a trust cache, AMFI or the sandbox that the Pi 5 does not have.
+- Those stand-ins do **not** go into upstream `main` by default. They need a named development
+  branch/HIL PR, an ADR, and owner sign-off; they must be development-only and off by default in
+  anything presented as usable.
+- Nothing anywhere may bypass FairPlay, activation or another DRM, contact Apple's servers, or
+  make an Apple device accept a request.
+- A 4 GB board result is not an 8 GB result. Say which board revision and RAM size a hardware
+  claim was measured on.
+
 ## AI-assisted contributions
 
 AI assistance is welcome. By opening a PR you assert that:
@@ -83,9 +84,11 @@ AI assistance is welcome. By opening a PR you assert that:
 
 ## Pull request checklist
 
-- [ ] `make check` passes.
+- [ ] `make check` passes on Linux (and macOS if the change is kernel/Mesa related).
 - [ ] `make loader` builds for `BOARD=pi5` and `BOARD=qemu-raspi4b`.
 - [ ] New hardware facts cite a source in `docs/hardware/pi5.md` or an ADR.
+- [ ] Hardware claims state the board revision (4 GB vs 8 GB) and include a serial log.
+- [ ] No AMFI/sandbox/trust-cache stand-in is added to `main` without an ADR and owner sign-off.
 - [ ] `CHANGELOG.md` updated.
 - [ ] No Apple binaries, IPSWs, keys or generated images are committed.
 - [ ] PR description says how the change was tested (QEMU version, board revision, firmware).

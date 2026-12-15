@@ -198,6 +198,13 @@ void boot_handoff(const struct fdt *fdt, uint64_t dtb, const struct payload_info
 	/* The RAM the kernel may use ends where the firmware's first reservation
 	 * above the image starts (fdt_ram_limit); nothing of ours goes past it. */
 	ram_end = fdt_ram_limit(fdt, phys_base, header->mem_size);
+	/* The base itself has to be in a bank the firmware describes: a payload
+	 * packed for another machine (the base of the Pi 5 under QEMU's virt,
+	 * whose RAM starts higher) would be copied where there is no RAM, and
+	 * the tree read back from there as anything. */
+	if (fdt_base_in_ram(fdt, phys_base) == 0) {
+		fail("kernel base is not in the RAM the firmware describes");
+	}
 	kernel_end = phys_base + KERNEL_HEADER_OFFSET;
 	for (i = 0; i < header->nsegs; i++) {
 		const struct payload_segment *seg = &info->segments[i];

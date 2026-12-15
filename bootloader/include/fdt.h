@@ -132,6 +132,11 @@ uint64_t fdt_ram_limit(const struct fdt *fdt, uint64_t base, uint64_t window);
 /* The banks of the /memory nodes, then the /reserved-memory children that
  * have a reg property, as fdt_report and fdt_ram_limit read them. */
 int fdt_memory_banks(const struct fdt *fdt, struct fdt_region *out, int max);
+/*
+ * Whether a /memory bank holds base: 0 when the tree describes banks and none
+ * holds it; 1 without a tree, or with a tree that describes no bank.
+ */
+int fdt_base_in_ram(const struct fdt *fdt, uint64_t base);
 int fdt_reserved_regions(const struct fdt *fdt, struct fdt_region *out, int max);
 /*
  * The window of a kernel that withholds the RAM it must not use (Q37), and

@@ -1,6 +1,8 @@
-* @elkir0
+# Upstream owner + HIL maintainer (see MAINTAINERS.md).
+* @Vincas94
 
-/bootloader/ @elkir0
-/docs/ @elkir0
-/patches/ @elkir0
-/tools/ @elkir0
+/bootloader/ @Vincas94 @elkir0
+/docs/ @Vincas94 @elkir0
+/patches/ @Vincas94 @elkir0
+/tools/ @Vincas94 @elkir0
+/hil_tools/ @Vincas94 @elkir0

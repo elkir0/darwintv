@@ -26,6 +26,12 @@ This file is the contract for AI-assisted work in DarwinTV. Read it before chang
   human confirmation. No flashing, no EEPROM writes, no `rm -rf` on mounted volumes.
 - **QEMU before hardware.** If a change cannot be tested under QEMU, say so and list the exact
   hardware test.
+- **`make check` does not build the cross loader.** Run `make loader BOARD=pi5`,
+  `BOARD=qemu-raspi4b` and `BOARD=qemu-virt` for bootloader changes; CI uses the cross compiler.
+- **No AMFI/sandbox/trust-cache stand-ins in `main`** without an ADR and owner sign-off. They
+  belong in the HIL lab or a named development branch, development-only.
+- **State the board.** A 4 GB `c04171` result is not an 8 GB `d04171` result; record revision,
+  RAM size, EEPROM version and a serial log.
 
 ## Build and test
 

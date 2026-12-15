@@ -70,6 +70,8 @@ nav:
   - Network boot: network-boot.md
   - Why Pi 5: comparison.md
   - CI: ci.md
+  - Reviews:
+      - "HIL PRs #13/#14 (2026-12-12)": reviews/2026-12-12-hil-prs.md
   - Research:
       - Initial survey (2026-11-08): research/2026-11-08-initial-survey.md
       - Review addendum (2026-11-08): research/2026-11-08-review-addendum.md
@@ -96,6 +98,7 @@ nav:
       - "0008 — Ethernet-first": decisions/0008-ethernet-first.md
       - "0009 — BCM2712 backport": decisions/0009-bcm2712-backport.md
       - "0010 — Port from the ecosystem": decisions/0010-port-from-the-ecosystem.md
+      - "0010 — Downstream HIL lab": decisions/0010-downstream-hil-lab.md
       - "0011 — The root for tvOS: two roads": decisions/0011-the-root-for-tvos-two-roads.md
       - "0012 — Resuming behind two exit gates": decisions/0012-resume-behind-two-gates.md
       - "0013 — G2b: Metal through Gallium": decisions/0013-g2b-metal-through-gallium.md

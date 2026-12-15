@@ -3,14 +3,15 @@ message: "If you use DarwinTV in research, cite it as below."
 title: DarwinTV
 abstract: >-
   An independent, reproducible bring-up of Apple's open-source XNU kernel on the
-  Raspberry Pi 5, with the tvOS 16.6 userland running on top of it.
+  Raspberry Pi 5, with the tvOS userland as the long-term target.
 authors:
   - name: "Vincas94"
-  - name: "elkir0"
+  - name: "Anthony Dhaene"
+    alias: "elkir0"
 type: software
 license: MIT
-repository-code: "https://github.com/elkir0/darwintv"
-url: "https://github.com/elkir0/darwintv"
+repository-code: "https://github.com/Vincas94/darwintv"
+url: "https://github.com/Vincas94/darwintv"
 keywords:
   - xnu
   - darwin

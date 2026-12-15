@@ -22,7 +22,9 @@ static int name_equal(const uint8_t *stored, const char *name)
 			return 1;
 		}
 	}
-	return name[ADT_NAME_MAX] == '\0';
+	/* Every byte matched and name ended within none of them: the names are equal. Reading a
+	 * byte past the last one was out of bounds, and the cross compilers of CI refused it. */
+	return 1;
 }
 
 /* Start of the properties, then of the children, of the node at offset. */

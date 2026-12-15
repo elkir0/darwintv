@@ -33,6 +33,8 @@ Pi 5's V3D GPU, via a Metal device of ours over Mesa.
 - [Test rig](hardware/test-rig.md) — fill in the actual hardware.
 - [Safety](safety.md) — 3.3 V, EEPROM recovery, known-good slots.
 - [Initial survey](research/2026-11-08-initial-survey.md) — the research that motivated the project.
+- [HIL PR review](reviews/2026-12-12-hil-prs.md) — how #13/#14 are being integrated.
+- [Governance](https://github.com/Vincas94/darwintv/blob/main/GOVERNANCE.md) — upstream vs HIL lab.
 - [Decisions](decisions/0001-fresh-repo.md) — why this is a fresh repo and not a fork.
 
 ## The shape of the project

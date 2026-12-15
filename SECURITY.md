@@ -37,3 +37,10 @@ Out of scope:
 We will not pursue legal action against researchers who act in good faith, avoid privacy
 violations, avoid data destruction, and give us reasonable time to fix the issue before
 disclosure.
+
+## HIL lab and security stand-ins
+
+The downstream HIL lab may carry development-only stand-ins for a missing Secure Enclave, trust
+cache or sandbox. They are not part of upstream `main`; they must not be presented as a security
+model. If you find a stand-in that reaches an Apple service or bypasses FairPlay/activation/DRM,
+report it privately using the process above.

@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Branch `hil/pi5-bringup`, 2026-12-06 to 2026-12-08:
 
+### Fixed (the loader under the compilers and the smoke job of the CI, 2026-12-14)
+
+- `bootloader/src/adt.c`: `name_equal()` ended with a read at index 32 of a name of 32 bytes at most
+  (`return name[ADT_NAME_MAX] == '\0';`), which the cross compilers of the CI refuse (`src/adt.c:25:20:
+  error: array subscript 32 is outside array bounds of 'char[5]'` with GCC 15.2.0 on linux/arm64, then
+  the same with `'char[32]'`): the jobs `bootloader` and `qemu smoke` failed there. The names are equal
+  when the 32 bytes match and `name` has not ended in them: the function returns 1.
+- `bootloader/src/boot.c`, `fdt.c`, `main.c`: the job `qemu smoke` boots the loader of `virt` (`-m 2G`,
+  RAM from 0x40000000) with a payload packed by the defaults of the tool (`--phys-base 0x03000000`, the
+  base of the Pi 5, whose RAM starts at 0). The loader copied the ADT of that payload to 0x3008000,
+  outside the RAM, walked what it read back, and faulted on a read at 0xc0000020. `fdt_base_in_ram()`
+  says whether a bank of `/memory` holds the base, and `boot_handoff()` refuses one outside every bank
+  ("load error: kernel base is not in the RAM the firmware describes") before it writes anything; the
+  loader prints "payload valid" once the payload is checked, the third line the job reads. The boot of
+  the job on the Mac (QEMU 11.1.0, TCG): the three lines are found, then the refusal, and no fault. Two
+  tests in `tests/test_loader_fdt.py`.
+
 ### Added
 - **Gate G2b, 2026-12-08: CoreAnimation of tvOS draws the boot screen through the GPU of the Pi 5.**
   ADR 0013's four steps in one session: HakiOS's Metal device (`tools/gpu/metal/`, APSL-2.0) and its

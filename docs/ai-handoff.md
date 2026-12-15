@@ -147,6 +147,12 @@ confirm. The kernelcache was built from `xnu-8796.143.1`, not from our pin: a me
 carried by the gates. The notes of 2026-12-06 under `docs/research/` say what to take from each
 port, and `make refs` clones them.
 
+A downstream **HIL lab** (`elkir0/darwintv`) has real Pi 5 evidence (XNU to a shell, `launchd`,
+SD root, display, V3D) offered as PRs #13/#14. It is not merged: #13 needs CI green and the 8 GB or
+board-agnostic gate; #14 is a draft to be split. Read
+`GOVERNANCE.md`, `MAINTAINERS.md`, ADR 0010 and `docs/reviews/2026-12-12-hil-prs.md` before
+touching that work.
+
 ## Hard rules (short version)
 
 - **Never commit Apple binaries.** No IPSW, DMG, kernelcache, IM4P payload, device tree, userland,
@@ -170,6 +176,10 @@ port, and `make refs` clones them.
   `git format-patch`.
 - **Do not change the XNU pin** (`xnu-8796.141.3`) without an ADR.
 - **Do not add a dependency** without updating `pyproject.toml`, `scripts/bootstrap.sh`, and CI.
+- **`make check` is not the loader build.** Run `make loader BOARD=pi5`, `BOARD=qemu-raspi4b` and
+  `BOARD=qemu-virt` before calling a bootloader change green; CI is the cross-compiler gate.
+- **No AMFI/sandbox/trust-cache stand-ins in upstream `main`** without an ADR and owner sign-off.
+  A 4 GB board result is not an 8 GB result; state the board revision and RAM size.
 
 ## The bench
 

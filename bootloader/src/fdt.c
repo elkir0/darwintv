@@ -687,6 +687,31 @@ int fdt_reserved_regions(const struct fdt *fdt, struct fdt_region *out, int max)
 }
 
 /*
+ * Whether a /memory bank holds base. 0 when the tree describes banks and none
+ * holds it: a kernel copied there would be written and read where there is no
+ * RAM (a payload packed for the Pi 5, whose RAM starts at 0, under QEMU's
+ * virt, whose RAM starts at 0x40000000). 1 without a tree, or with a tree
+ * that describes no bank: nothing then says where the RAM is.
+ */
+int fdt_base_in_ram(const struct fdt *fdt, uint64_t base)
+{
+	struct fdt_region regions[FDT_MAX_BANKS];
+	int count;
+	int i;
+
+	if (fdt == 0 || fdt_root(fdt) < 0) {
+		return 1;
+	}
+	count = fdt_memory_banks(fdt, regions, FDT_MAX_BANKS);
+	for (i = 0; i < count; i++) {
+		if (regions[i].start <= base && base - regions[i].start < regions[i].size) {
+			return 1;
+		}
+	}
+	return count == 0;
+}
+
+/*
  * End of the RAM XNU may use: the /memory bank that holds base, capped by
  * base + window, and cut at the start of the first region the firmware
  * reserved above base, among the /reserved-memory children and the memory

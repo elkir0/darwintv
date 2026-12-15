@@ -148,6 +148,13 @@ static void report_limit(const struct fdt *fdt, const char *base, const char *wi
 	pl011_puts(0, "\n");
 }
 
+static void report_in_ram(const struct fdt *fdt, const char *base)
+{
+	pl011_puts(0, "base in ram: ");
+	pl011_put_hex(0, (uintptr_t)fdt_base_in_ram(fdt, hex(base)));
+	pl011_puts(0, "\n");
+}
+
 /* The address and the size the tree gives to the log, or why it cannot. */
 static void report_log(struct fdt *fdt)
 {
@@ -324,6 +331,8 @@ int main(int argc, char **argv)
 		}
 	} else if (argc == 5 && string_is(argv[2], "limit")) {
 		report_limit(ok ? &fdt : 0, argv[3], argv[4]);
+	} else if (argc == 4 && string_is(argv[2], "in-ram")) {
+		report_in_ram(ok ? &fdt : 0, argv[3]);
 	} else if (argc == 5 && string_is(argv[2], "cells")) {
 		uint32_t cells =
 		    ok ? fdt_cells(&fdt, fdt_path(&fdt, argv[3]), argv[4], NO_CELLS) : NO_CELLS;

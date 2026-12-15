@@ -1,0 +1,2551 @@
+From 0c62c7940113786f7b38020bb0f8f0b2d5aa5dd5 Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Sun, 13 Dec 2026 17:28:48 -0400
+Subject: [PATCH] iokit, bsd: DtvEthernet, RP1 Cadence GEM and en0 ifnet on Pi
+ 5 (G3c)
+
+Add RP1 Cadence GEM Ethernet support on Raspberry Pi 5 (gate G3c),
+keeping QEMU virt untouched.
+
+- iokit/Kernel/arm/dtv_gem.{c,h}: freestanding plain-C Cadence GEM core
+  (read-only probe, IEEE 802.3 Clause 22 MDIO PHY probe/link decode,
+  64-bit/32-bit DMA descriptor rings with wrap-around, multi-queue
+  tieoff, PCIe posted-write readback flush after TSTART).
+- bsd/dev/dtv_eth_ifnet.{c,h}: thin BSD interface KPI bridge registering
+  en0 (IFT_ETHER, single-cluster mbuf RX, bpfattach/bpf_tap_in/out,
+  SIOCGIFMEDIA32/64, optional static boot-arg dtveth_ip=A.B.C.D/P).
+- iokit/Kernel/arm/DtvEthernet.cpp: RP1 BAR1+0x100000 driver waiting on
+  DtvPCIe, dtveth_probe=1 read-only mode, FDT local-mac-address lookup,
+  write-combined contiguous DMA buffers via dtv_pcie_brcm_cpu_to_pcie_dma,
+  and minimal IOKit IONetworkStack + IOEthernetController +
+  IOEthernetInterface publication for tvOS configd/IPConfiguration.
+
+Measured on real Pi 5 silicon (logs/uart_20261213-165938.log read-only
+probe; logs/uart_20261213-172534.log live transfer): GEM MID 0x00070109,
+BCM54213PE PHY @ addr 1 (0x600d84a2) 1000Mbps FD, OTP MAC from FDT
+xx:xx:xx:xx:xx:01, 10/10 ping 0% loss (0.348 ms min), PiKVM ARP entry
+verified, and 262,144-byte random TCP transfer at 5171.9 KiB/s with
+matching SHA-256 across 3 RX / 2 TX ring wrap-arounds.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ bsd/conf/files                   |   1 +
+ bsd/dev/dtv_eth_ifnet.c          | 424 ++++++++++++++
+ bsd/dev/dtv_eth_ifnet.h          |  28 +
+ iokit/Kernel/arm/DtvEthernet.cpp | 687 +++++++++++++++++++++++
+ iokit/Kernel/arm/dtv_gem.c       | 911 +++++++++++++++++++++++++++++++
+ iokit/Kernel/arm/dtv_gem.h       | 384 +++++++++++++
+ iokit/KernelConfigTables.cpp     |   5 +
+ iokit/conf/files.arm64           |   2 +
+ 8 files changed, 2442 insertions(+)
+ create mode 100644 bsd/dev/dtv_eth_ifnet.c
+ create mode 100644 bsd/dev/dtv_eth_ifnet.h
+ create mode 100644 iokit/Kernel/arm/DtvEthernet.cpp
+ create mode 100644 iokit/Kernel/arm/dtv_gem.c
+ create mode 100644 iokit/Kernel/arm/dtv_gem.h
+
+diff --git a/bsd/conf/files b/bsd/conf/files
+index b296c89..d979b46 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -108,6 +108,7 @@ bsd/dev/dtv_disk.c			standard
+ bsd/dev/dtv_cow.c			standard
+ bsd/dev/dtv_disk_mock.c		standard
+ bsd/dev/dtv_sdhci.c			standard
++bsd/dev/dtv_eth_ifnet.c			standard
+ bsd/dev/mem.c				standard
+ bsd/dev/munge.c 			optional config_requires_u32_munging
+ bsd/dev/unix_startup.c			standard
+diff --git a/bsd/dev/dtv_eth_ifnet.c b/bsd/dev/dtv_eth_ifnet.c
+new file mode 100644
+index 0000000..88a4194
+--- /dev/null
++++ b/bsd/dev/dtv_eth_ifnet.c
+@@ -0,0 +1,424 @@
++/*
++ * dtv_eth_ifnet.c: BSD ifnet glue registering en0 for DarwinTV Ethernet drivers (gate G3c).
++ *
++ * Uses XNU's built-in BSD interface KPI (ifnet_allocate_extended, ifnet_attach, ether_demux,
++ * ether_frameout_extended, bpfattach/bpf_tap_in/bpf_tap_out, SIOCGIFMEDIA32/64) so ARP, IPv4,
++ * TCP/UDP, BPF and DHCP (tvOS configd/IPConfiguration) work natively without prelinking
++ * IONetworkingFamily.kext.
++ *
++ * Inspired by bsd/net/if_fake.c (XNU) and dipa-studio/ios-sweet patches 0075/0076 (MIT, read
++ * only) for the single-cluster mbuf RX path and optional kernel IPv4 bring-up.
++ */
++
++#include "dtv_eth_ifnet.h"
++
++#include <kern/locks.h>
++#include <libkern/libkern.h>
++#include <net/bpf.h>
++#include <net/ether_if_module.h>
++#include <net/ethernet.h>
++#include <net/if.h>
++#include <net/if_ether.h>
++#include <net/if_media.h>
++#include <net/if_types.h>
++#include <net/kpi_interface.h>
++#include <net/kpi_protocol.h>
++#include <netinet/in.h>
++#include <pexpert/pexpert.h>
++#include <sys/kpi_mbuf.h>
++#include <sys/kpi_socket.h>
++#include <sys/sockio.h>
++#include <sys/systm.h>
++
++#define DTV_ETH_TX_MAX 1536u
++
++static struct {
++	ifnet_t ifp;
++	lck_grp_t *lck_grp;
++	lck_mtx_t *tx_lock;
++	dtv_eth_tx_fn tx_fn;
++	dtv_eth_promisc_fn promisc_fn;
++	void *ctx;
++	char ifname[16];
++	uint8_t tx_buf[DTV_ETH_TX_MAX];
++	bool link_up;
++	uint32_t speed_mbps;
++	bool full_duplex;
++	bool promisc;
++} g_eth;
++
++static const int g_media_list[] = {
++    IFM_ETHER | IFM_AUTO,
++    IFM_ETHER | IFM_1000_T | IFM_FDX,
++    IFM_ETHER | IFM_100_TX | IFM_FDX,
++    IFM_ETHER | IFM_100_TX | IFM_HDX,
++    IFM_ETHER | IFM_10_T | IFM_FDX,
++    IFM_ETHER | IFM_10_T | IFM_HDX,
++};
++
++static int active_media_word(void)
++{
++	int m = IFM_ETHER;
++	if (!g_eth.link_up) {
++		return m | IFM_NONE;
++	}
++	if (g_eth.speed_mbps == 1000u) {
++		m |= IFM_1000_T;
++	} else if (g_eth.speed_mbps == 100u) {
++		m |= IFM_100_TX;
++	} else if (g_eth.speed_mbps == 10u) {
++		m |= IFM_10_T;
++	} else {
++		m |= IFM_1000_T;
++	}
++	m |= g_eth.full_duplex ? IFM_FDX : IFM_HDX;
++	return m;
++}
++
++static errno_t dtv_eth_output(ifnet_t ifp, mbuf_t m)
++{
++	struct ifnet_stat_increment_param stats;
++	size_t pkt_len;
++	int rc;
++
++	if (m == NULL) {
++		return 0;
++	}
++	pkt_len = mbuf_pkthdr_len(m);
++	if (pkt_len < ETHER_HDR_LEN || pkt_len > DTV_ETH_TX_MAX || g_eth.tx_fn == NULL) {
++		mbuf_freem(m);
++		bzero(&stats, sizeof(stats));
++		stats.errors_out = 1;
++		(void)ifnet_stat_increment(ifp, &stats);
++		return EINVAL;
++	}
++
++	bpf_tap_out(ifp, DLT_EN10MB, m, NULL, 0);
++
++	lck_mtx_lock(g_eth.tx_lock);
++	rc = mbuf_copydata(m, 0, pkt_len, g_eth.tx_buf);
++	if (rc == 0) {
++		rc = g_eth.tx_fn(g_eth.ctx, g_eth.tx_buf, pkt_len);
++	}
++	lck_mtx_unlock(g_eth.tx_lock);
++
++	mbuf_freem(m);
++
++	bzero(&stats, sizeof(stats));
++	if (rc == 0) {
++		stats.packets_out = 1;
++		stats.bytes_out = (u_int32_t)pkt_len;
++	} else {
++		stats.errors_out = 1;
++	}
++	(void)ifnet_stat_increment(ifp, &stats);
++	return rc == 0 ? 0 : ENOBUFS;
++}
++
++static errno_t dtv_eth_ioctl(ifnet_t ifp, u_long cmd, void *data)
++{
++	switch (cmd) {
++	case SIOCSIFADDR:
++	case SIOCAIFADDR:
++		ifnet_set_flags(ifp, IFF_UP, IFF_UP);
++		return 0;
++
++	case SIOCSIFFLAGS: {
++		bool want_promisc = (ifnet_flags(ifp) & IFF_PROMISC) != 0;
++		if (want_promisc != g_eth.promisc) {
++			g_eth.promisc = want_promisc;
++			if (g_eth.promisc_fn != NULL) {
++				g_eth.promisc_fn(g_eth.ctx, want_promisc);
++			}
++		}
++		return 0;
++	}
++
++	case SIOCADDMULTI:
++	case SIOCDELMULTI:
++		return 0;
++
++	case SIOCGIFDEVMTU: {
++		struct ifreq *ifr = (struct ifreq *)data;
++		if (ifr == NULL) {
++			return EINVAL;
++		}
++		ifr->ifr_devmtu.ifdm_current = (int)ifnet_mtu(ifp);
++		ifr->ifr_devmtu.ifdm_min = ETHERMIN;
++		ifr->ifr_devmtu.ifdm_max = ETHERMTU;
++		return 0;
++	}
++
++	case SIOCSIFMTU: {
++		struct ifreq *ifr = (struct ifreq *)data;
++		if (ifr == NULL || ifr->ifr_mtu < ETHERMIN || ifr->ifr_mtu > ETHERMTU) {
++			return EINVAL;
++		}
++		return ifnet_set_mtu(ifp, (u_int32_t)ifr->ifr_mtu);
++	}
++
++	case SIOCGIFMEDIA32:
++	case SIOCGIFMEDIA64: {
++		struct ifmediareq *ifmr = (struct ifmediareq *)data;
++		user_addr_t ulist;
++		int count;
++		int max_count = (int)(sizeof(g_media_list) / sizeof(g_media_list[0]));
++
++		if (ifmr == NULL) {
++			return EINVAL;
++		}
++		ulist = (cmd == SIOCGIFMEDIA64)
++			    ? ((struct ifmediareq64 *)ifmr)->ifmu_ulist
++			    : CAST_USER_ADDR_T(((struct ifmediareq32 *)ifmr)->ifmu_ulist);
++		count = ifmr->ifm_count;
++		ifmr->ifm_current = IFM_ETHER | IFM_AUTO;
++		ifmr->ifm_active = active_media_word();
++		ifmr->ifm_mask = 0;
++		ifmr->ifm_status = IFM_AVALID | (g_eth.link_up ? IFM_ACTIVE : 0);
++		if (ulist == USER_ADDR_NULL) {
++			ifmr->ifm_count = max_count;
++			return 0;
++		}
++		if (count <= 0) {
++			return 0;
++		}
++		if (count > max_count) {
++			count = max_count;
++		}
++		ifmr->ifm_count = count;
++		return copyout(g_media_list, ulist, (size_t)count * sizeof(g_media_list[0]));
++	}
++
++	default:
++		return EOPNOTSUPP;
++	}
++}
++
++static void dtv_eth_detach(ifnet_t ifp __unused)
++{
++}
++
++/* Parse "a.b.c.d" or "a.b.c.d/prefix" (host byte order IP and netmask). */
++static bool parse_ipv4_cidr(const char *s, uint32_t *ip_out, uint32_t *mask_out)
++{
++	uint32_t oct[4] = {0, 0, 0, 0};
++	int part = 0;
++	int digits = 0;
++	uint32_t prefix = 24u;
++
++	if (s == NULL || *s == '\0') {
++		return false;
++	}
++	while (*s != '\0' && *s != '/') {
++		if (*s >= '0' && *s <= '9') {
++			oct[part] = oct[part] * 10u + (uint32_t)(*s - '0');
++			if (oct[part] > 255u) {
++				return false;
++			}
++			digits++;
++		} else if (*s == '.') {
++			if (digits == 0 || part >= 3) {
++				return false;
++			}
++			part++;
++			digits = 0;
++		} else {
++			return false;
++		}
++		s++;
++	}
++	if (part != 3 || digits == 0) {
++		return false;
++	}
++	if (*s == '/') {
++		s++;
++		prefix = 0u;
++		digits = 0;
++		while (*s >= '0' && *s <= '9') {
++			prefix = prefix * 10u + (uint32_t)(*s - '0');
++			digits++;
++			s++;
++		}
++		if (digits == 0 || *s != '\0' || prefix == 0u || prefix > 32u) {
++			return false;
++		}
++	}
++	*ip_out = (oct[0] << 24) | (oct[1] << 16) | (oct[2] << 8) | oct[3];
++	*mask_out = (prefix == 32u) ? 0xffffffffu : (~0u << (32u - prefix));
++	return true;
++}
++
++static void maybe_configure_bootarg_ipv4(ifnet_t ifp, const char *ifname)
++{
++	char ip_arg[64];
++	uint32_t ip = 0u, mask = 0u;
++	errno_t err;
++	socket_t so = NULL;
++
++	if (!PE_parse_boot_argn("dtveth_ip", ip_arg, sizeof(ip_arg))) {
++		return;
++	}
++	if (!parse_ipv4_cidr(ip_arg, &ip, &mask)) {
++		printf("dtv eth: invalid dtveth_ip=%s\n", ip_arg);
++		return;
++	}
++	err = proto_plumb(PF_INET, ifp);
++	if (err == 0 || err == EEXIST) {
++		err = sock_socket(PF_INET, SOCK_DGRAM, 0, NULL, NULL, &so);
++	}
++	if (err == 0 && so != NULL) {
++		struct ifaliasreq ifra;
++		struct sockaddr_in sin;
++
++		bzero(&ifra, sizeof(ifra));
++		snprintf(ifra.ifra_name, sizeof(ifra.ifra_name), "%s", ifname);
++
++		bzero(&sin, sizeof(sin));
++		sin.sin_len = sizeof(sin);
++		sin.sin_family = AF_INET;
++		sin.sin_addr.s_addr = htonl(ip);
++		bcopy(&sin, &ifra.ifra_addr, sizeof(sin));
++
++		sin.sin_addr.s_addr = htonl(mask);
++		bcopy(&sin, &ifra.ifra_mask, sizeof(sin));
++
++		sin.sin_addr.s_addr = htonl((ip & mask) | ~mask);
++		bcopy(&sin, &ifra.ifra_broadaddr, sizeof(sin));
++
++		err = sock_ioctl(so, SIOCAIFADDR, &ifra);
++		sock_close(so);
++	}
++	printf("dtv eth: %s static IPv4 %s %s (err %d)\n", ifname, ip_arg,
++	       err == 0 ? "configured" : "failed", (int)err);
++}
++
++int dtv_eth_ifnet_attach(const char *prefix, uint32_t unit, const uint8_t mac[6],
++			 dtv_eth_tx_fn tx_fn, dtv_eth_promisc_fn promisc_fn, void *ctx)
++{
++	struct ifnet_init_eparams init;
++	errno_t err;
++
++	if (prefix == NULL || mac == NULL || tx_fn == NULL) {
++		return EINVAL;
++	}
++	if (g_eth.ifp != NULL) {
++		return EEXIST;
++	}
++
++	g_eth.lck_grp = lck_grp_alloc_init("dtv_eth", LCK_GRP_ATTR_NULL);
++	g_eth.tx_lock = lck_mtx_alloc_init(g_eth.lck_grp, LCK_ATTR_NULL);
++	g_eth.tx_fn = tx_fn;
++	g_eth.promisc_fn = promisc_fn;
++	g_eth.ctx = ctx;
++	g_eth.link_up = true;
++	g_eth.speed_mbps = 1000u;
++	g_eth.full_duplex = true;
++	snprintf(g_eth.ifname, sizeof(g_eth.ifname), "%s%u", prefix, (unsigned)unit);
++
++	bzero(&init, sizeof(init));
++	init.ver = IFNET_INIT_CURRENT_VERSION;
++	init.len = sizeof(init);
++	init.flags = IFNET_INIT_LEGACY;
++	init.uniqueid = "dtv-rp1-gem";
++	init.uniqueid_len = sizeof("dtv-rp1-gem") - 1;
++	init.name = prefix;
++	init.unit = unit;
++	init.family = IFNET_FAMILY_ETHERNET;
++	init.type = IFT_ETHER;
++	init.output = dtv_eth_output;
++	init.demux = ether_demux;
++	init.add_proto = ether_add_proto;
++	init.del_proto = ether_del_proto;
++	init.check_multi = ether_check_multi;
++	init.framer_extended = ether_frameout_extended;
++	init.ioctl = dtv_eth_ioctl;
++	init.detach = dtv_eth_detach;
++	init.broadcast_addr = etherbroadcastaddr;
++	init.broadcast_len = ETHER_ADDR_LEN;
++
++	err = ifnet_allocate_extended(&init, &g_eth.ifp);
++	if (err != 0) {
++		printf("dtv eth: ifnet_allocate_extended failed (%d)\n", (int)err);
++		g_eth.ifp = NULL;
++		return (int)err;
++	}
++
++	ifnet_set_addrlen(g_eth.ifp, ETHER_ADDR_LEN);
++	ifnet_set_hdrlen(g_eth.ifp, sizeof(struct ether_header));
++	ifnet_set_mtu(g_eth.ifp, ETHERMTU);
++	ifnet_set_baudrate(g_eth.ifp, 1000000000ULL);
++	ifnet_set_flags(g_eth.ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST, 0xffff);
++
++	err = ifnet_attach(g_eth.ifp, NULL);
++	if (err != 0) {
++		printf("dtv eth: ifnet_attach failed (%d)\n", (int)err);
++		ifnet_release(g_eth.ifp);
++		g_eth.ifp = NULL;
++		return (int)err;
++	}
++
++	(void)ifnet_set_lladdr(g_eth.ifp, mac, ETHER_ADDR_LEN);
++	bpfattach(g_eth.ifp, DLT_EN10MB, sizeof(struct ether_header));
++	ifnet_set_flags(g_eth.ifp, IFF_UP | IFF_RUNNING, IFF_UP | IFF_RUNNING);
++
++	printf("dtv eth: attached %s (%02x:%02x:%02x:%02x:%02x:%02x)\n", g_eth.ifname, mac[0],
++	       mac[1], mac[2], mac[3], mac[4], mac[5]);
++
++	maybe_configure_bootarg_ipv4(g_eth.ifp, g_eth.ifname);
++	return 0;
++}
++
++void dtv_eth_ifnet_rx(const uint8_t *frame, size_t len)
++{
++	mbuf_t m = NULL;
++	struct ifnet_stat_increment_param stats;
++	void *frame_header;
++
++	if (g_eth.ifp == NULL || frame == NULL || len < ETHER_HDR_LEN || len > DTV_ETH_TX_MAX) {
++		return;
++	}
++	/*
++	 * Always allocate one 2 KiB cluster mbuf so mbuf_len(m) == len >= ETHER_HDR_LEN
++	 * before stripping the 14-byte Ethernet header.
++	 */
++	if (mbuf_gethdr(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 ||
++	    mbuf_mclget(MBUF_DONTWAIT, MBUF_TYPE_DATA, &m) != 0 ||
++	    (mbuf_flags(m) & MBUF_EXT) == 0 || mbuf_maxlen(m) < len) {
++		if (m != NULL) {
++			mbuf_freem(m);
++		}
++		bzero(&stats, sizeof(stats));
++		stats.dropped = 1;
++		(void)ifnet_stat_increment(g_eth.ifp, &stats);
++		return;
++	}
++
++	bcopy(frame, mbuf_data(m), len);
++	mbuf_setlen(m, len);
++	mbuf_pkthdr_setlen(m, len);
++
++	frame_header = mbuf_data(m);
++	mbuf_pkthdr_setrcvif(m, g_eth.ifp);
++	mbuf_pkthdr_setheader(m, frame_header);
++	mbuf_pkthdr_adjustlen(m, -(int)ETHER_HDR_LEN);
++	(void)mbuf_setdata(m, (char *)frame_header + ETHER_HDR_LEN, len - ETHER_HDR_LEN);
++
++	bpf_tap_in(g_eth.ifp, DLT_EN10MB, m, frame_header, ETHER_HDR_LEN);
++
++	bzero(&stats, sizeof(stats));
++	stats.packets_in = 1;
++	stats.bytes_in = (u_int32_t)len;
++	(void)ifnet_input(g_eth.ifp, m, &stats);
++}
++
++void dtv_eth_ifnet_set_link(bool up, uint32_t speed_mbps, bool full_duplex)
++{
++	g_eth.link_up = up;
++	g_eth.speed_mbps = speed_mbps;
++	g_eth.full_duplex = full_duplex;
++	if (g_eth.ifp == NULL) {
++		return;
++	}
++	ifnet_set_baudrate(g_eth.ifp, (uint64_t)(up ? speed_mbps : 0u) * 1000000ULL);
++	ifnet_set_flags(g_eth.ifp, up ? IFF_RUNNING : 0, IFF_RUNNING);
++}
+diff --git a/bsd/dev/dtv_eth_ifnet.h b/bsd/dev/dtv_eth_ifnet.h
+new file mode 100644
+index 0000000..229e0d8
+--- /dev/null
++++ b/bsd/dev/dtv_eth_ifnet.h
+@@ -0,0 +1,28 @@
++/*
++ * dtv_eth_ifnet.h: Thin BSD ifnet bridge for DarwinTV built-in Ethernet drivers (en0).
++ */
++
++#ifndef DTV_ETH_IFNET_H
++#define DTV_ETH_IFNET_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef int (*dtv_eth_tx_fn)(void *ctx, const uint8_t *frame, size_t len);
++typedef void (*dtv_eth_promisc_fn)(void *ctx, bool enable);
++
++int dtv_eth_ifnet_attach(const char *prefix, uint32_t unit, const uint8_t mac[6],
++			 dtv_eth_tx_fn tx_fn, dtv_eth_promisc_fn promisc_fn, void *ctx);
++void dtv_eth_ifnet_rx(const uint8_t *frame, size_t len);
++void dtv_eth_ifnet_set_link(bool up, uint32_t speed_mbps, bool full_duplex);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* DTV_ETH_IFNET_H */
+diff --git a/iokit/Kernel/arm/DtvEthernet.cpp b/iokit/Kernel/arm/DtvEthernet.cpp
+new file mode 100644
+index 0000000..17c972c
+--- /dev/null
++++ b/iokit/Kernel/arm/DtvEthernet.cpp
+@@ -0,0 +1,687 @@
++/*
++ * DtvEthernet.cpp: RP1 Cadence GEM Ethernet driver + IOKit interface publication for Pi 5 (G3c).
++ *
++ * Architecture decision (Lot C, 2026-12-13):
++ *   - Hardware core: plain-C dtv_gem.{c,h} (compiled standalone on host with -Weverything -Werror
++ *     and tested against tests/dtv_gem_host.c).
++ *   - Network stack attachment: XNU's built-in BSD interface KPI (bsd/dev/dtv_eth_ifnet.c -> en0,
++ *     with BPF and SIOCGIFMEDIA32/64) — no prelinked IONetworkingFamily.kext required.
++ *   - Userland discovery (tvOS configd / IPConfiguration / SCNetworkInterfaceCopyAll): minimal
++ *     IOKit service publication (IONetworkStack + IOEthernetController + IOEthernetInterface)
++ *     carrying BSD Name = "en0" and IOMACAddress (pattern from hakios MiniIONetworkStack /
++ *     BoardWLAN, APSL-2.0, read and adapted for wired Ethernet).
++ *
++ * Boot arguments:
++ *   dtveth=0          disable the driver completely
++ *   dtveth_probe=1    read-only GEM + MDIO PHY ID dump, do not start DMA or attach en0
++ *   dtveth_ip=A.B.C.D/P  optional static IPv4 configured in kernel on en0 (for ramdisk tests)
++ *   dtveth_stats=1    periodic RX/TX/wrap counter log
++ */
++
++#include <IOKit/IOBufferMemoryDescriptor.h>
++#include <IOKit/IODeviceTreeSupport.h>
++#include <IOKit/IOLib.h>
++#include <IOKit/IOMemoryDescriptor.h>
++#include <IOKit/IOPlatformExpert.h>
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <kern/thread.h>
++#include <libkern/c++/OSData.h>
++#include <libkern/c++/OSNumber.h>
++#include <pexpert/pexpert.h>
++
++extern "C" {
++#include "dtv_gem.h"
++#include "dtv_pcie_brcm.h"
++#include "dtv_pcie_rp1.h"
++void proc_selfname(void *buf, int size);
++
++typedef int (*dtv_eth_tx_fn)(void *ctx, const uint8_t *frame, size_t len);
++typedef void (*dtv_eth_promisc_fn)(void *ctx, bool enable);
++int dtv_eth_ifnet_attach(const char *prefix, uint32_t unit, const uint8_t mac[6],
++			 dtv_eth_tx_fn tx_fn, dtv_eth_promisc_fn promisc_fn, void *ctx);
++void dtv_eth_ifnet_rx(const uint8_t *frame, size_t len);
++void dtv_eth_ifnet_set_link(bool up, uint32_t speed_mbps, bool full_duplex);
++}
++
++#define DTV_ETH_DMA_SLOTS 32u
++
++/* ---- Minimal IOKit registry classes for configd / SystemConfiguration ------------------ */
++
++class DtvIONetworkStackUserClient : public IOUserClient
++{
++	OSDeclareDefaultStructors(DtvIONetworkStackUserClient);
++
++      public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(DtvIONetworkStackUserClient, IOUserClient);
++
++bool DtvIONetworkStackUserClient::start(IOService *provider)
++{
++	static uint32_t opened;
++	char who[32] = "?";
++
++	if (!IOUserClient::start(provider)) {
++		return false;
++	}
++	if (opened++ < 4u) {
++		proc_selfname(who, sizeof(who));
++		IOLog("dtv eth: IONetworkStack opened by %s\n", who);
++	}
++	return true;
++}
++
++IOReturn DtvIONetworkStackUserClient::clientClose(void)
++{
++	if (!isInactive()) {
++		terminate();
++	}
++	return kIOReturnSuccess;
++}
++
++IOReturn DtvIONetworkStackUserClient::setProperties(OSObject *properties __unused)
++{
++	return kIOReturnUnsupported;
++}
++
++class IONetworkStack : public IOService
++{
++	OSDeclareDefaultStructors(IONetworkStack);
++
++      public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(IONetworkStack, IOService);
++
++bool IONetworkStack::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	setProperty("IOUserClientClass", "DtvIONetworkStackUserClient");
++	setName("IONetworkStack");
++	registerService();
++	return true;
++}
++
++class IONetworkController : public IOService
++{
++	OSDeclareDefaultStructors(IONetworkController);
++};
++OSDefineMetaClassAndStructors(IONetworkController, IOService);
++
++class IOEthernetController : public IONetworkController
++{
++	OSDeclareDefaultStructors(IOEthernetController);
++};
++OSDefineMetaClassAndStructors(IOEthernetController, IONetworkController);
++
++class IONetworkInterface : public IOService
++{
++	OSDeclareDefaultStructors(IONetworkInterface);
++};
++OSDefineMetaClassAndStructors(IONetworkInterface, IOService);
++
++class IOEthernetInterface : public IONetworkInterface
++{
++	OSDeclareDefaultStructors(IOEthernetInterface);
++};
++OSDefineMetaClassAndStructors(IOEthernetInterface, IONetworkInterface);
++
++static IOService *publish_service(IOService *svc, IOService *provider, const char *name)
++{
++	if (svc == NULL || !svc->attach(provider)) {
++		OSSafeReleaseNULL(svc);
++		return NULL;
++	}
++	svc->setName(name);
++	if (!svc->start(provider)) {
++		svc->detach(provider);
++		svc->release();
++		return NULL;
++	}
++	svc->registerService();
++	return svc;
++}
++
++static void publish_iokit_network_nodes(const char *ifname, uint32_t unit, const uint8_t mac[6])
++{
++	IOService *resources = IOService::getResourceService();
++	IOService *platform = IOService::getPlatform();
++
++	if (resources != NULL) {
++		IONetworkStack *stack = OSTypeAlloc(IONetworkStack);
++		if (stack != NULL && stack->init()) {
++			if (publish_service(stack, resources, "IONetworkStack") != NULL) {
++				stack->release();
++			}
++		} else {
++			OSSafeReleaseNULL(stack);
++		}
++	}
++
++	if (platform == NULL) {
++		return;
++	}
++
++	IOEthernetController *ctrl = OSTypeAlloc(IOEthernetController);
++	IOEthernetInterface *iface = OSTypeAlloc(IOEthernetInterface);
++	if (ctrl == NULL || iface == NULL || !ctrl->init() || !iface->init()) {
++		OSSafeReleaseNULL(ctrl);
++		OSSafeReleaseNULL(iface);
++		return;
++	}
++
++	OSData *macData = OSData::withBytes(mac, 6);
++	if (macData != NULL) {
++		ctrl->setProperty("IOMACAddress", macData);
++		iface->setProperty("IOMACAddress", macData);
++		macData->release();
++	}
++	ctrl->setProperty("IOBuiltin", kOSBooleanTrue);
++
++	if (publish_service(ctrl, platform, "DtvRP1EthernetController") == NULL) {
++		iface->release();
++		return;
++	}
++
++	iface->setProperty("BSD Name", ifname);
++	iface->setProperty("IOInterfaceName", ifname);
++	iface->setProperty("IOInterfaceNamePrefix", "en");
++	OSNumber *num = OSNumber::withNumber(6ULL, 32); /* IFT_ETHER */
++	if (num != NULL) {
++		iface->setProperty("IOInterfaceType", num);
++		num->release();
++	}
++	num = OSNumber::withNumber((unsigned long long)unit, 32);
++	if (num != NULL) {
++		iface->setProperty("IOInterfaceUnit", num);
++		num->release();
++	}
++	iface->setProperty("IOBuiltin", kOSBooleanTrue);
++	iface->setProperty("IOPrimaryInterface", kOSBooleanTrue);
++
++	if (publish_service(iface, ctrl, "en0") != NULL) {
++		iface->release();
++		IOLog("dtv eth: published IOKit IONetworkStack + IOEthernetInterface (%s)\n",
++		      ifname);
++	}
++	ctrl->release();
++}
++
++/* ---- DtvEthernet driver service -------------------------------------------------------- */
++
++struct dtv_eth_dma_slot {
++	IOBufferMemoryDescriptor *bmd;
++	void *va;
++};
++
++class DtvEthernet : public IOService
++{
++	OSDeclareDefaultStructors(DtvEthernet);
++
++      public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
++
++	IOMemoryDescriptor *fEthDesc;
++	IOMemoryMap *fEthMap;
++	volatile uint32_t *fEthRegs;
++
++	IOMemoryDescriptor *fCfgDesc;
++	IOMemoryMap *fCfgMap;
++	volatile uint32_t *fCfgRegs;
++
++	struct dtv_rp1_info fRp1;
++	struct dtv_gem fGem;
++	IOLock *fLock;
++
++	struct dtv_eth_dma_slot fDmaSlots[DTV_ETH_DMA_SLOTS];
++	bool fProbeOnly;
++	bool fLogStats;
++	volatile bool fStopping;
++	thread_t fThread;
++
++	uint32_t regRead32(uint32_t off);
++	void regWrite32(uint32_t off, uint32_t val);
++	int dmaAlloc(size_t size, size_t align, struct dtv_gem_dma *out);
++	void dmaFree(struct dtv_gem_dma *buf);
++
++	static void threadEntry(void *arg, wait_result_t wr);
++	void run(void);
++};
++
++OSDefineMetaClassAndStructors(DtvEthernet, IOService);
++
++uint32_t DtvEthernet::regRead32(uint32_t off)
++{
++	if (fEthRegs == NULL || off >= DTV_RP1_ETH_IP_SIZE || (off & 3u) != 0u) {
++		return 0xffffffffu;
++	}
++	uint32_t v = fEthRegs[off / 4u];
++	__asm__ volatile("dsb ld" ::: "memory");
++	return v;
++}
++
++void DtvEthernet::regWrite32(uint32_t off, uint32_t val)
++{
++	if (fEthRegs == NULL || off >= DTV_RP1_ETH_IP_SIZE || (off & 3u) != 0u) {
++		return;
++	}
++	__asm__ volatile("dsb st" ::: "memory");
++	fEthRegs[off / 4u] = val;
++	__asm__ volatile("dsb st" ::: "memory");
++}
++
++int DtvEthernet::dmaAlloc(size_t size, size_t align, struct dtv_gem_dma *out)
++{
++	uint32_t slot = DTV_ETH_DMA_SLOTS;
++	for (uint32_t i = 0u; i < DTV_ETH_DMA_SLOTS; i++) {
++		if (fDmaSlots[i].bmd == NULL) {
++			slot = i;
++			break;
++		}
++	}
++	if (slot == DTV_ETH_DMA_SLOTS) {
++		return DTV_GEM_ENOMEM;
++	}
++
++	/* Match DtvXHCI's proven RP1 DMA allocator: page-aligned, physically contiguous,
++	 * write-combined Normal non-cacheable from allocation time (no stale cache alias). */
++	size_t alloc_size = (size + page_size - 1u) & ~(size_t)(page_size - 1u);
++	vm_offset_t req_align = align > page_size ? (vm_offset_t)align : (vm_offset_t)page_size;
++
++	IOBufferMemoryDescriptor *bmd = IOBufferMemoryDescriptor::inTaskWithOptions(
++	    kernel_task,
++	    kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMemoryHostPhysicallyContiguous |
++		kIOMemoryMapperNone | kIOMapWriteCombineCache,
++	    (vm_size_t)alloc_size, req_align);
++	if (bmd == NULL) {
++		return DTV_GEM_ENOMEM;
++	}
++
++	IOByteCount segLen = 0;
++	addr64_t phys = bmd->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
++	void *va = bmd->getBytesNoCopy();
++	if (phys == 0 || va == NULL || segLen < size) {
++		bmd->release();
++		return DTV_GEM_ENOMEM;
++	}
++
++	uint64_t bus = 0;
++	if (dtv_pcie_brcm_cpu_to_pcie_dma(fRp1.in_wins, DTV_BRCM_NUM_IN_WINS, (uint64_t)phys,
++					  alloc_size, &bus) != DTV_PCIE_BRCM_OK) {
++		IOLog("dtv eth: DMA phys 0x%llx (%zu B) outside RP1 inbound window\n",
++		      (unsigned long long)phys, alloc_size);
++		bmd->release();
++		return DTV_GEM_EIO;
++	}
++
++	fDmaSlots[slot].bmd = bmd;
++	fDmaSlots[slot].va = va;
++
++	out->va = va;
++	out->bus = bus;
++	out->size = size;
++	return DTV_GEM_OK;
++}
++
++void DtvEthernet::dmaFree(struct dtv_gem_dma *buf)
++{
++	if (buf == NULL || buf->va == NULL) {
++		return;
++	}
++	for (uint32_t i = 0u; i < DTV_ETH_DMA_SLOTS; i++) {
++		if (fDmaSlots[i].va == buf->va && fDmaSlots[i].bmd != NULL) {
++			fDmaSlots[i].bmd->release();
++			fDmaSlots[i].bmd = NULL;
++			fDmaSlots[i].va = NULL;
++			break;
++		}
++	}
++	buf->va = NULL;
++	buf->bus = 0u;
++	buf->size = 0u;
++}
++
++/* ---- C callbacks for dtv_gem and dtv_eth_ifnet ----------------------------------------- */
++
++static uint32_t gem_op_rd32(void *ctx, uint32_t off)
++{
++	return ((DtvEthernet *)ctx)->regRead32(off);
++}
++
++static void gem_op_wr32(void *ctx, uint32_t off, uint32_t val)
++{
++	((DtvEthernet *)ctx)->regWrite32(off, val);
++}
++
++static void gem_op_udelay(void *ctx __unused, uint32_t usec)
++{
++	IODelay(usec);
++}
++
++static void gem_op_dma_sync(void *ctx __unused, const struct dtv_gem_dma *buf __unused,
++			    size_t off __unused, size_t len __unused)
++{
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++static int gem_op_dma_alloc(void *ctx, size_t size, size_t align, struct dtv_gem_dma *out)
++{
++	return ((DtvEthernet *)ctx)->dmaAlloc(size, align, out);
++}
++
++static void gem_op_dma_free(void *ctx, struct dtv_gem_dma *buf)
++{
++	((DtvEthernet *)ctx)->dmaFree(buf);
++}
++
++static const struct dtv_gem_ops g_gem_ops = {
++    .read32 = gem_op_rd32,
++    .write32 = gem_op_wr32,
++    .udelay = gem_op_udelay,
++    .dma_to_device = gem_op_dma_sync,
++    .dma_from_device = gem_op_dma_sync,
++    .dma_alloc = gem_op_dma_alloc,
++    .dma_free = gem_op_dma_free,
++};
++
++static int ifnet_tx_cb(void *ctx, const uint8_t *frame, size_t len)
++{
++	DtvEthernet *self = (DtvEthernet *)ctx;
++	IOLockLock(self->fLock);
++	int rc = dtv_gem_tx(&self->fGem, frame, len);
++	IOLockUnlock(self->fLock);
++	return rc;
++}
++
++static void ifnet_promisc_cb(void *ctx, bool enable)
++{
++	DtvEthernet *self = (DtvEthernet *)ctx;
++	IOLockLock(self->fLock);
++	dtv_gem_set_promisc(&self->fGem, enable);
++	IOLockUnlock(self->fLock);
++}
++
++/* ---- Thread body ----------------------------------------------------------------------- */
++
++void DtvEthernet::threadEntry(void *arg, wait_result_t wr __unused)
++{
++	DtvEthernet *self = (DtvEthernet *)arg;
++	self->run();
++	self->release();
++}
++
++void DtvEthernet::run(void)
++{
++	uint32_t waited = 0u;
++	while (!fStopping && !dtv_pcie_get_rp1_info(&fRp1)) {
++		if (waited >= 5000u) {
++			IOLog("dtv eth: RP1 not ready after %u ms, off\n", (unsigned)waited);
++			return;
++		}
++		IOSleep(20);
++		waited += 20u;
++	}
++	if (fStopping) {
++		return;
++	}
++
++	uint64_t eth_phys = fRp1.bar1_cpu + DTV_RP1_ETH_IP_OFFSET;
++	uint64_t cfg_phys = fRp1.bar1_cpu + DTV_RP1_ETH_CFG_OFFSET;
++
++	fEthDesc = IOMemoryDescriptor::withPhysicalAddress(eth_phys, DTV_RP1_ETH_IP_SIZE,
++							   kIODirectionInOut);
++	if (fEthDesc == NULL ||
++	    (fEthMap = fEthDesc->createMappingInTask(
++		 kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache)) == NULL) {
++		IOLog("dtv eth: failed to map ETH_IP at 0x%llx\n", (unsigned long long)eth_phys);
++		return;
++	}
++	fEthRegs = (volatile uint32_t *)fEthMap->getVirtualAddress();
++
++	fCfgDesc = IOMemoryDescriptor::withPhysicalAddress(cfg_phys, DTV_RP1_ETH_CFG_SIZE,
++							   kIODirectionInOut);
++	if (fCfgDesc != NULL) {
++		fCfgMap = fCfgDesc->createMappingInTask(kernel_task, 0,
++							kIOMapAnywhere | kIOMapInhibitCache);
++		if (fCfgMap != NULL) {
++			fCfgRegs = (volatile uint32_t *)fCfgMap->getVirtualAddress();
++		}
++	}
++
++	struct dtv_gem_probe_info pinfo;
++	int rc = dtv_gem_probe(&g_gem_ops, this, &pinfo);
++	if (rc != DTV_GEM_OK) {
++		IOLog("dtv eth: GEM probe failed (%d) at 0x%llx\n", rc,
++		      (unsigned long long)eth_phys);
++		return;
++	}
++
++	IOLog("dtv eth: GEM @ cpu 0x%llx MID 0x%08x (id=0x%03x rev=0x%04x) NCR 0x%08x NCFGR "
++	      "0x%08x NSR 0x%08x USRIO 0x%08x\n",
++	      (unsigned long long)eth_phys, pinfo.mid, pinfo.idnum, pinfo.rev, pinfo.ncr,
++	      pinfo.ncfgr, pinfo.nsr, pinfo.usrio);
++	IOLog("dtv eth: DMACFG 0x%08x RBQP 0x%08x:%08x TBQP 0x%08x:%08x TSR 0x%08x RSR 0x%08x "
++	      "IMR 0x%08x\n",
++	      pinfo.dmacfg, pinfo.rbqph, pinfo.rbqp, pinfo.tbqph, pinfo.tbqp, pinfo.tsr, pinfo.rsr,
++	      pinfo.imr);
++	IOLog("dtv eth: DCFG1 0x%08x DCFG2 0x%08x DCFG5 0x%08x DCFG6 0x%08x (q=%u qmask=0x%02x "
++	      "daw64=%u irqcor=%u dbwdef=%u) AMP 0x%08x\n",
++	      pinfo.dcfg1, pinfo.dcfg2, pinfo.dcfg5, pinfo.dcfg6, (unsigned)pinfo.num_queues,
++	      pinfo.queue_mask, pinfo.addr64 ? 1u : 0u, pinfo.irq_cor ? 1u : 0u,
++	      (unsigned)pinfo.dbwdef, pinfo.amp);
++	IOLog("dtv eth: SA1 0x%08x:%04x MAC %02x:%02x:%02x:%02x:%02x:%02x (%s)\n", pinfo.sa1b,
++	      pinfo.sa1t & 0xffffu, pinfo.mac[0], pinfo.mac[1], pinfo.mac[2], pinfo.mac[3],
++	      pinfo.mac[4], pinfo.mac[5], pinfo.mac_valid ? "valid" : "invalid");
++	if (fCfgRegs != NULL) {
++		IOLog("dtv eth: ETH_CFG[0..3] 0x%08x 0x%08x 0x%08x 0x%08x\n", fCfgRegs[0],
++		      fCfgRegs[1], fCfgRegs[2], fCfgRegs[3]);
++	}
++
++	if (fProbeOnly) {
++		struct dtv_gem_phy_info phy;
++		bool mpe_was_set = (pinfo.ncr & DTV_GEM_NCR_MPE) != 0u;
++		rc = dtv_gem_probe_phy(&g_gem_ops, this, 1u, true, &phy);
++		if (rc == DTV_GEM_OK && phy.found) {
++			IOLog("dtv eth: PHY @ addr %u id 0x%08x (id1=0x%04x id2=0x%04x) "
++			      "bmcr=0x%04x bmsr=0x%04x anar=0x%04x anlpar=0x%04x c1000=0x%04x "
++			      "s1000=0x%04x link=%s %uMbps %s (mpe_was=%u)\n",
++			      (unsigned)phy.addr, phy.phy_id, phy.id1, phy.id2, phy.bmcr, phy.bmsr,
++			      phy.anar, phy.anlpar, phy.ctrl1000, phy.stat1000,
++			      phy.link_up ? "up" : "down", phy.speed_mbps,
++			      phy.full_duplex ? "FD" : "HD", mpe_was_set ? 1u : 0u);
++		} else {
++			IOLog("dtv eth: PHY probe failed (%d, mpe_was=%u)\n", rc,
++			      mpe_was_set ? 1u : 0u);
++		}
++		IOLog("dtv eth: read-only probe complete (dtveth_probe=1)\n");
++		return;
++	}
++
++	const uint8_t *mac_override = NULL;
++	uint8_t dt_mac[6] = {0};
++	if (!pinfo.mac_valid) {
++		IORegistryEntry *pcie = IORegistryEntry::fromPath("/arm-io/pcie2", gIODTPlane);
++		if (pcie != NULL) {
++			OSData *md = OSDynamicCast(OSData, pcie->getProperty("local-mac-address"));
++			if (md != NULL && md->getLength() == 6) {
++				bcopy(md->getBytesNoCopy(), dt_mac, 6);
++				if (dtv_gem_mac_is_valid(dt_mac)) {
++					mac_override = dt_mac;
++					IOLog("dtv eth: MAC from firmware FDT "
++					      "%02x:%02x:%02x:%02x:%02x:%02x\n",
++					      dt_mac[0], dt_mac[1], dt_mac[2], dt_mac[3], dt_mac[4],
++					      dt_mac[5]);
++				}
++			}
++			pcie->release();
++		}
++	}
++
++	rc = dtv_gem_start(&fGem, &g_gem_ops, this, mac_override, 1u, false);
++	if (rc != DTV_GEM_OK) {
++		IOLog("dtv eth: GEM start failed (%d)\n", rc);
++		return;
++	}
++
++	IOLog("dtv eth: PHY @ addr %u id 0x%08x link=%s %uMbps %s\n", (unsigned)fGem.phy.addr,
++	      fGem.phy.phy_id, fGem.phy.link_up ? "up" : "down", fGem.phy.speed_mbps,
++	      fGem.phy.full_duplex ? "FD" : "HD");
++
++	rc = dtv_eth_ifnet_attach("en", 0, fGem.mac, ifnet_tx_cb, ifnet_promisc_cb, this);
++	if (rc != 0) {
++		IOLog("dtv eth: ifnet attach failed (%d)\n", rc);
++		dtv_gem_stop(&fGem);
++		return;
++	}
++	dtv_eth_ifnet_set_link(fGem.phy.link_up, fGem.phy.speed_mbps, fGem.phy.full_duplex);
++	publish_iokit_network_nodes("en0", 0, fGem.mac);
++
++	IOLog("dtv eth: en0 started, polling (addr64=%u, %u RX/TX slots, rings=0x%llx rx0=0x%llx "
++	      "tx0=0x%llx)\n",
++	      fGem.addr64 ? 1u : 0u, (unsigned)DTV_GEM_RING_SIZE,
++	      (unsigned long long)fGem.rings_mem.bus, (unsigned long long)fGem.rx_chunks[0].bus,
++	      (unsigned long long)fGem.tx_chunks[0].bus);
++
++	uint8_t rx_buf[DTV_GEM_BUF_SIZE];
++	uint32_t idle_ticks = 0u;
++	uint32_t stats_ticks = 0u;
++
++	while (!fStopping) {
++		uint32_t got_any = 0u;
++		for (uint32_t burst = 0u; burst < 32u; burst++) {
++			IOLockLock(fLock);
++			int len = dtv_gem_rx_poll(&fGem, rx_buf, sizeof(rx_buf));
++			IOLockUnlock(fLock);
++			if (len <= 0) {
++				break;
++			}
++			got_any++;
++			/* Deliver outside fLock so synchronous ARP/ICMP TX cannot deadlock. */
++			dtv_eth_ifnet_rx(rx_buf, (size_t)len);
++		}
++
++		IOLockLock(fLock);
++		(void)dtv_gem_tx_reap(&fGem);
++		IOLockUnlock(fLock);
++
++		if (got_any == 0u) {
++			IOSleep(1);
++			idle_ticks++;
++			if (idle_ticks >= 1000u) {
++				idle_ticks = 0u;
++				IOLockLock(fLock);
++				int changed = dtv_gem_poll_link(&fGem);
++				bool up = fGem.phy.link_up;
++				uint32_t spd = fGem.phy.speed_mbps;
++				bool fd = fGem.phy.full_duplex;
++				IOLockUnlock(fLock);
++				if (changed) {
++					dtv_eth_ifnet_set_link(up, spd, fd);
++					IOLog("dtv eth: en0 link %s (%u Mbps %s)\n",
++					      up ? "up" : "down", spd, fd ? "FD" : "HD");
++				}
++				if (fLogStats && (++stats_ticks % 5u) == 0u) {
++					uint32_t hw_ncr = regRead32(DTV_GEM_NCR);
++					uint32_t hw_ncfgr = regRead32(DTV_GEM_NCFGR);
++					uint32_t hw_tsr = regRead32(DTV_GEM_TSR);
++					uint32_t hw_rsr = regRead32(DTV_GEM_RSR);
++					uint32_t hw_txcnt = regRead32(DTV_GEM_TXCNT);
++					uint32_t hw_rxcnt = regRead32(DTV_GEM_RXCNT);
++					uint32_t hw_rxbc = regRead32(0x015cu);
++					uint32_t hw_rxfcs = regRead32(0x0190u);
++					uint32_t hw_rxres = regRead32(0x01a0u);
++					uint32_t hw_rxor = regRead32(0x01a4u);
++					uint32_t *rx0 =
++					    (uint32_t *)(void *)((uint8_t *)fGem.rings_mem.va +
++								 fGem.rx_ring_off);
++					uint32_t *tx0 =
++					    (uint32_t *)(void *)((uint8_t *)fGem.rings_mem.va +
++								 fGem.tx_ring_off);
++					IOLog("dtv eth: stats rx=%llu (%llu B, wraps=%llu, "
++					      "bna=%llu, drop=%llu) tx=%llu (%llu B, wraps=%llu, "
++					      "err=%llu, inflight=%u)\n",
++					      (unsigned long long)fGem.rx_frames,
++					      (unsigned long long)fGem.rx_bytes,
++					      (unsigned long long)fGem.rx_wraps,
++					      (unsigned long long)fGem.rx_bna,
++					      (unsigned long long)fGem.rx_drops,
++					      (unsigned long long)fGem.tx_frames,
++					      (unsigned long long)fGem.tx_bytes,
++					      (unsigned long long)fGem.tx_wraps,
++					      (unsigned long long)fGem.tx_errors,
++					      (unsigned)fGem.tx_in_flight);
++					IOLog("dtv eth: hw NCR=0x%08x NCFGR=0x%08x TSR=0x%08x "
++					      "RSR=0x%08x TXCNT=%u RXCNT=%u RXBC=%u FCS=%u "
++					      "RES=%u OVR=%u rx0=%08x:%08x tx0=%08x:%08x\n",
++					      hw_ncr, hw_ncfgr, hw_tsr, hw_rsr, hw_txcnt, hw_rxcnt,
++					      hw_rxbc, hw_rxfcs, hw_rxres, hw_rxor, rx0[0], rx0[1],
++					      tx0[0], tx0[1]);
++				}
++			}
++		}
++	}
++
++	IOLockLock(fLock);
++	dtv_gem_stop(&fGem);
++	IOLockUnlock(fLock);
++}
++
++bool DtvEthernet::start(IOService *provider)
++{
++	uint32_t flag = 1u;
++
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	if (PE_parse_boot_argn("dtveth", &flag, sizeof(flag)) && flag == 0u) {
++		IOLog("dtv eth: off (dtveth=0)\n");
++		return true;
++	}
++
++	/* Only run on boards with BCM2712 PCIe2 / RP1; QEMU virt stays untouched. */
++	IORegistryEntry *pcie = IORegistryEntry::fromPath("/arm-io/pcie2", gIODTPlane);
++	if (pcie == NULL) {
++		IOLog("dtv eth: no brcm,bcm2712-pcie node, off\n");
++		return true;
++	}
++	pcie->release();
++
++	uint32_t probe = 0u;
++	if (PE_parse_boot_argn("dtveth_probe", &probe, sizeof(probe)) && probe != 0u) {
++		fProbeOnly = true;
++	}
++	uint32_t stats = 0u;
++	if (PE_parse_boot_argn("dtveth_stats", &stats, sizeof(stats)) && stats != 0u) {
++		fLogStats = true;
++	}
++
++	fLock = IOLockAlloc();
++	if (fLock == NULL) {
++		IOLog("dtv eth: failed to allocate lock\n");
++		return false;
++	}
++
++	retain();
++	kern_return_t kr = kernel_thread_start(threadEntry, this, &fThread);
++	if (kr != KERN_SUCCESS) {
++		release();
++		IOLog("dtv eth: cannot start thread (%d)\n", (int)kr);
++		return false;
++	}
++	thread_deallocate(fThread);
++	return true;
++}
++
++void DtvEthernet::stop(IOService *provider)
++{
++	fStopping = true;
++	IOService::stop(provider);
++}
+diff --git a/iokit/Kernel/arm/dtv_gem.c b/iokit/Kernel/arm/dtv_gem.c
+new file mode 100644
+index 0000000..cd2d04b
+--- /dev/null
++++ b/iokit/Kernel/arm/dtv_gem.c
+@@ -0,0 +1,911 @@
++/*
++ * dtv_gem.c: Cadence GEM (Gigabit Ethernet MAC) plain-C hardware core for RP1 on Raspberry Pi 5.
++ *
++ * Register semantics from Linux drivers/net/ethernet/cadence/macb.{h,c} (raspberrypi/linux
++ * f8b81668, read only) and IEEE 802.3 Clause 22 MII management registers.
++ */
++
++#include "dtv_gem.h"
++
++#include <string.h>
++
++#define DTV_GEM_MDIO_POLL_LIMIT 5000u /* 5000 * 10 us = 50 ms */
++#define DTV_GEM_BUFS_PER_CHUNK 8u     /* 8 * 2048 B = 16384 B (one ARM64 page) */
++#define DTV_GEM_CHUNK_COUNT (DTV_GEM_RING_SIZE / DTV_GEM_BUFS_PER_CHUNK)
++#define DTV_GEM_CHUNK_BYTES (DTV_GEM_BUFS_PER_CHUNK * DTV_GEM_BUF_SIZE)
++
++static inline uint32_t gem_rd(const struct dtv_gem_ops *ops, void *ctx, uint32_t off)
++{
++	return ops->read32(ctx, off);
++}
++
++static inline void gem_wr(const struct dtv_gem_ops *ops, void *ctx, uint32_t off, uint32_t val)
++{
++	ops->write32(ctx, off, val);
++}
++
++static inline uint32_t lo32(uint64_t v)
++{
++	return (uint32_t)(v & 0xffffffffu);
++}
++
++static inline uint32_t hi32(uint64_t v)
++{
++	return (uint32_t)(v >> 32);
++}
++
++bool dtv_gem_mac_is_valid(const uint8_t mac[6])
++{
++	uint8_t or_all;
++	uint8_t and_all;
++
++	if (mac == NULL) {
++		return false;
++	}
++	/* Reject multicast (LSB of byte 0 set). */
++	if ((mac[0] & 0x01u) != 0u) {
++		return false;
++	}
++	/* Reject all-zero and all-FF. */
++	or_all = (uint8_t)(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]);
++	and_all = (uint8_t)(mac[0] & mac[1] & mac[2] & mac[3] & mac[4] & mac[5]);
++	return or_all != 0u && and_all != 0xffu;
++}
++
++static void unpack_mac(uint32_t bottom, uint32_t top, uint8_t out[6])
++{
++	out[0] = (uint8_t)(bottom & 0xffu);
++	out[1] = (uint8_t)((bottom >> 8) & 0xffu);
++	out[2] = (uint8_t)((bottom >> 16) & 0xffu);
++	out[3] = (uint8_t)((bottom >> 24) & 0xffu);
++	out[4] = (uint8_t)(top & 0xffu);
++	out[5] = (uint8_t)((top >> 8) & 0xffu);
++}
++
++static uint32_t pack_mac_bottom(const uint8_t mac[6])
++{
++	return (uint32_t)mac[0] | ((uint32_t)mac[1] << 8) | ((uint32_t)mac[2] << 16) |
++	       ((uint32_t)mac[3] << 24);
++}
++
++static uint32_t pack_mac_top(const uint8_t mac[6])
++{
++	return (uint32_t)mac[4] | ((uint32_t)mac[5] << 8);
++}
++
++static uint8_t popcount8(uint32_t m)
++{
++	uint8_t c = 0u;
++	for (uint32_t i = 0u; i < 8u; i++) {
++		if ((m & (1u << i)) != 0u) {
++			c++;
++		}
++	}
++	return c;
++}
++
++int dtv_gem_probe(const struct dtv_gem_ops *ops, void *ctx, struct dtv_gem_probe_info *out)
++{
++	if (ops == NULL || ops->read32 == NULL || out == NULL) {
++		return DTV_GEM_EINVAL;
++	}
++	memset(out, 0, sizeof(*out));
++
++	out->mid = gem_rd(ops, ctx, DTV_GEM_MID);
++	if (out->mid == 0u || out->mid == 0xffffffffu) {
++		return DTV_GEM_ENODEV;
++	}
++	out->idnum = (uint16_t)DTV_GEM_MID_IDNUM(out->mid);
++	out->rev = (uint16_t)DTV_GEM_MID_REV(out->mid);
++
++	out->ncr = gem_rd(ops, ctx, DTV_GEM_NCR);
++	out->ncfgr = gem_rd(ops, ctx, DTV_GEM_NCFGR);
++	out->nsr = gem_rd(ops, ctx, DTV_GEM_NSR);
++	out->usrio = gem_rd(ops, ctx, DTV_GEM_USRIO);
++	out->dmacfg = gem_rd(ops, ctx, DTV_GEM_DMACFG);
++	out->tsr = gem_rd(ops, ctx, DTV_GEM_TSR);
++	out->rsr = gem_rd(ops, ctx, DTV_GEM_RSR);
++	out->imr = gem_rd(ops, ctx, DTV_GEM_IMR);
++	out->rbqp = gem_rd(ops, ctx, DTV_GEM_RBQP);
++	out->tbqp = gem_rd(ops, ctx, DTV_GEM_TBQP);
++	out->rbqph = gem_rd(ops, ctx, DTV_GEM_RBQPH);
++	out->tbqph = gem_rd(ops, ctx, DTV_GEM_TBQPH);
++	out->sa1b = gem_rd(ops, ctx, DTV_GEM_SA1B);
++	out->sa1t = gem_rd(ops, ctx, DTV_GEM_SA1T);
++	out->dcfg1 = gem_rd(ops, ctx, DTV_GEM_DCFG1);
++	out->dcfg2 = gem_rd(ops, ctx, DTV_GEM_DCFG2);
++	out->dcfg5 = gem_rd(ops, ctx, DTV_GEM_DCFG5);
++	out->dcfg6 = gem_rd(ops, ctx, DTV_GEM_DCFG6);
++	out->dcfg8 = gem_rd(ops, ctx, DTV_GEM_DCFG8);
++	out->dcfg10 = gem_rd(ops, ctx, DTV_GEM_DCFG10);
++	out->dcfg12 = gem_rd(ops, ctx, DTV_GEM_DCFG12);
++	out->amp = gem_rd(ops, ctx, DTV_GEM_AMP);
++	out->pbufrxcut = gem_rd(ops, ctx, DTV_GEM_PBUFRXCUT);
++
++	out->queue_mask = DTV_GEM_DCFG6_QMASK(out->dcfg6);
++	out->num_queues = popcount8(out->queue_mask);
++	out->addr64 = (out->dcfg6 & DTV_GEM_DCFG6_DAW64) != 0u;
++	out->irq_cor = (out->dcfg1 & DTV_GEM_DCFG1_IRQCOR) != 0u;
++	out->dbwdef = (uint8_t)DTV_GEM_DCFG1_DBWDEF(out->dcfg1);
++
++	/* Check SA1..SA4 for a valid firmware-programmed MAC address. */
++	for (uint32_t i = 0u; i < 4u; i++) {
++		uint32_t sb = (i == 0u) ? out->sa1b : gem_rd(ops, ctx, DTV_GEM_SA1B + i * 8u);
++		uint32_t st = (i == 0u) ? out->sa1t : gem_rd(ops, ctx, DTV_GEM_SA1T + i * 8u);
++		uint8_t cand[6];
++		unpack_mac(sb, st, cand);
++		if (dtv_gem_mac_is_valid(cand)) {
++			memcpy(out->mac, cand, 6u);
++			out->mac_valid = true;
++			break;
++		}
++	}
++
++	return DTV_GEM_OK;
++}
++
++static int mdio_wait_idle(const struct dtv_gem_ops *ops, void *ctx)
++{
++	for (uint32_t i = 0u; i < DTV_GEM_MDIO_POLL_LIMIT; i++) {
++		if ((gem_rd(ops, ctx, DTV_GEM_NSR) & DTV_GEM_NSR_IDLE) != 0u) {
++			return DTV_GEM_OK;
++		}
++		if (ops->udelay != NULL) {
++			ops->udelay(ctx, 10u);
++		}
++	}
++	return DTV_GEM_ETIMEDOUT;
++}
++
++int dtv_gem_mdio_read(const struct dtv_gem_ops *ops, void *ctx, uint8_t phy_addr, uint8_t reg,
++		      uint16_t *out)
++{
++	int rc;
++
++	if (ops == NULL || ops->read32 == NULL || ops->write32 == NULL || out == NULL ||
++	    phy_addr > 31u || reg > 31u) {
++		return DTV_GEM_EINVAL;
++	}
++	rc = mdio_wait_idle(ops, ctx);
++	if (rc != DTV_GEM_OK) {
++		return rc;
++	}
++	gem_wr(ops, ctx, DTV_GEM_MAN, DTV_GEM_MAN_C22_READ(phy_addr, reg));
++	/* Flush posted PCIe write before polling NSR.IDLE. */
++	(void)gem_rd(ops, ctx, DTV_GEM_NSR);
++	rc = mdio_wait_idle(ops, ctx);
++	if (rc != DTV_GEM_OK) {
++		return rc;
++	}
++	*out = (uint16_t)(gem_rd(ops, ctx, DTV_GEM_MAN) & DTV_GEM_MAN_DATA_MASK);
++	return DTV_GEM_OK;
++}
++
++int dtv_gem_mdio_write(const struct dtv_gem_ops *ops, void *ctx, uint8_t phy_addr, uint8_t reg,
++		       uint16_t val)
++{
++	int rc;
++
++	if (ops == NULL || ops->read32 == NULL || ops->write32 == NULL || phy_addr > 31u ||
++	    reg > 31u) {
++		return DTV_GEM_EINVAL;
++	}
++	rc = mdio_wait_idle(ops, ctx);
++	if (rc != DTV_GEM_OK) {
++		return rc;
++	}
++	gem_wr(ops, ctx, DTV_GEM_MAN, DTV_GEM_MAN_C22_WRITE(phy_addr, reg, val));
++	(void)gem_rd(ops, ctx, DTV_GEM_NSR);
++	return mdio_wait_idle(ops, ctx);
++}
++
++static void decode_phy_link(struct dtv_gem_phy_info *p)
++{
++	uint16_t common;
++
++	p->link_up = (p->bmsr & DTV_BMSR_LSTATUS) != 0u;
++	p->speed_mbps = 0u;
++	p->full_duplex = false;
++	if (!p->link_up) {
++		return;
++	}
++
++	if ((p->bmsr & DTV_BMSR_ESTATEN) != 0u) {
++		uint16_t c1000 = p->ctrl1000;
++		uint16_t s1000 = p->stat1000;
++		if ((c1000 & DTV_CTRL1000_1000FD) != 0u && (s1000 & DTV_STAT1000_1000FD) != 0u) {
++			p->speed_mbps = 1000u;
++			p->full_duplex = true;
++			return;
++		}
++		if ((c1000 & DTV_CTRL1000_1000HD) != 0u && (s1000 & DTV_STAT1000_1000HD) != 0u) {
++			p->speed_mbps = 1000u;
++			p->full_duplex = false;
++			return;
++		}
++	}
++
++	common = (uint16_t)(p->anar & p->anlpar);
++	if ((common & DTV_ANAR_100FD) != 0u) {
++		p->speed_mbps = 100u;
++		p->full_duplex = true;
++	} else if ((common & DTV_ANAR_100HD) != 0u) {
++		p->speed_mbps = 100u;
++		p->full_duplex = false;
++	} else if ((common & DTV_ANAR_10FD) != 0u) {
++		p->speed_mbps = 10u;
++		p->full_duplex = true;
++	} else if ((common & DTV_ANAR_10HD) != 0u) {
++		p->speed_mbps = 10u;
++		p->full_duplex = false;
++	} else {
++		/* Fallback to BMCR forced speed/duplex if ANAR/ANLPAR empty. */
++		bool sp13 = (p->bmcr & (1u << 13)) != 0u;
++		bool sp6 = (p->bmcr & (1u << 6)) != 0u;
++		if (sp6 && !sp13) {
++			p->speed_mbps = 1000u;
++		} else if (sp13 && !sp6) {
++			p->speed_mbps = 100u;
++		} else {
++			p->speed_mbps = 10u;
++		}
++		p->full_duplex = (p->bmcr & (1u << 8)) != 0u;
++	}
++}
++
++static int read_phy_regs(const struct dtv_gem_ops *ops, void *ctx, uint8_t addr,
++			 struct dtv_gem_phy_info *out)
++{
++	uint16_t id1 = 0u, id2 = 0u;
++	int rc = dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_PHYSID1, &id1);
++	if (rc != DTV_GEM_OK) {
++		return rc;
++	}
++	rc = dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_PHYSID2, &id2);
++	if (rc != DTV_GEM_OK) {
++		return rc;
++	}
++	if ((id1 == 0xffffu && id2 == 0xffffu) || (id1 == 0x0000u && id2 == 0x0000u)) {
++		return DTV_GEM_ENODEV;
++	}
++
++	out->found = true;
++	out->addr = addr;
++	out->id1 = id1;
++	out->id2 = id2;
++	out->phy_id = ((uint32_t)id1 << 16) | (uint32_t)id2;
++
++	(void)dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_BMCR, &out->bmcr);
++	/* BMSR link status is latch-low: read twice. */
++	(void)dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_BMSR, &out->bmsr);
++	(void)dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_BMSR, &out->bmsr);
++	(void)dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_ANAR, &out->anar);
++	(void)dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_ANLPAR, &out->anlpar);
++	if ((out->bmsr & DTV_BMSR_ESTATEN) != 0u) {
++		(void)dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_CTRL1000, &out->ctrl1000);
++		(void)dtv_gem_mdio_read(ops, ctx, addr, DTV_MII_STAT1000, &out->stat1000);
++	}
++	decode_phy_link(out);
++	return DTV_GEM_OK;
++}
++
++int dtv_gem_probe_phy(const struct dtv_gem_ops *ops, void *ctx, uint8_t preferred_addr,
++		      bool allow_mpe_enable, struct dtv_gem_phy_info *out)
++{
++	uint32_t ncr;
++
++	if (ops == NULL || ops->read32 == NULL || ops->write32 == NULL || out == NULL) {
++		return DTV_GEM_EINVAL;
++	}
++	memset(out, 0, sizeof(*out));
++
++	ncr = gem_rd(ops, ctx, DTV_GEM_NCR);
++	if ((ncr & DTV_GEM_NCR_MPE) == 0u) {
++		if (!allow_mpe_enable) {
++			return DTV_GEM_ENODEV;
++		}
++		gem_wr(ops, ctx, DTV_GEM_NCR, ncr | DTV_GEM_NCR_MPE);
++		(void)gem_rd(ops, ctx, DTV_GEM_NCR);
++	}
++
++	if (preferred_addr <= 31u) {
++		int rc = read_phy_regs(ops, ctx, preferred_addr, out);
++		if (rc == DTV_GEM_OK) {
++			return DTV_GEM_OK;
++		}
++		if (rc == DTV_GEM_ETIMEDOUT) {
++			return rc;
++		}
++	}
++
++	for (uint8_t a = 0u; a < 32u; a++) {
++		int rc;
++		if (a == preferred_addr) {
++			continue;
++		}
++		rc = read_phy_regs(ops, ctx, a, out);
++		if (rc == DTV_GEM_OK) {
++			return DTV_GEM_OK;
++		}
++		if (rc == DTV_GEM_ETIMEDOUT) {
++			return rc;
++		}
++	}
++	return DTV_GEM_ENODEV;
++}
++
++/* ---- Descriptor helpers ---------------------------------------------------------------- */
++
++static uint32_t *rx_desc_ptr(struct dtv_gem *g, uint32_t idx)
++{
++	uint8_t *base = (uint8_t *)g->rings_mem.va + g->rx_ring_off + (size_t)idx * g->desc_bytes;
++	return (uint32_t *)(void *)base;
++}
++
++static uint32_t *tx_desc_ptr(struct dtv_gem *g, uint32_t idx)
++{
++	uint8_t *base = (uint8_t *)g->rings_mem.va + g->tx_ring_off + (size_t)idx * g->desc_bytes;
++	return (uint32_t *)(void *)base;
++}
++
++static uint32_t *tieoff_desc_ptr(struct dtv_gem *g)
++{
++	uint8_t *base = (uint8_t *)g->rings_mem.va + g->tieoff_off;
++	return (uint32_t *)(void *)base;
++}
++
++static void rx_buf_loc(const struct dtv_gem *g, uint32_t idx, uint8_t **va_out, uint64_t *bus_out,
++		       uint32_t *chunk_idx_out, size_t *off_out)
++{
++	uint32_t ci = idx / DTV_GEM_BUFS_PER_CHUNK;
++	size_t off = (size_t)(idx % DTV_GEM_BUFS_PER_CHUNK) * DTV_GEM_BUF_SIZE;
++	if (va_out != NULL) {
++		*va_out = (uint8_t *)g->rx_chunks[ci].va + off;
++	}
++	if (bus_out != NULL) {
++		*bus_out = g->rx_chunks[ci].bus + (uint64_t)off;
++	}
++	if (chunk_idx_out != NULL) {
++		*chunk_idx_out = ci;
++	}
++	if (off_out != NULL) {
++		*off_out = off;
++	}
++}
++
++static void tx_buf_loc(const struct dtv_gem *g, uint32_t idx, uint8_t **va_out, uint64_t *bus_out,
++		       uint32_t *chunk_idx_out, size_t *off_out)
++{
++	uint32_t ci = idx / DTV_GEM_BUFS_PER_CHUNK;
++	size_t off = (size_t)(idx % DTV_GEM_BUFS_PER_CHUNK) * DTV_GEM_BUF_SIZE;
++	if (va_out != NULL) {
++		*va_out = (uint8_t *)g->tx_chunks[ci].va + off;
++	}
++	if (bus_out != NULL) {
++		*bus_out = g->tx_chunks[ci].bus + (uint64_t)off;
++	}
++	if (chunk_idx_out != NULL) {
++		*chunk_idx_out = ci;
++	}
++	if (off_out != NULL) {
++		*off_out = off;
++	}
++}
++
++static void arm_rx_desc(struct dtv_gem *g, uint32_t idx)
++{
++	uint64_t bus = 0u;
++	uint32_t *d;
++	uint32_t addr_lo;
++
++	rx_buf_loc(g, idx, NULL, &bus, NULL, NULL);
++	d = rx_desc_ptr(g, idx);
++	addr_lo = (lo32(bus) & DTV_GEM_RX_ADDR_MASK);
++	if (idx == DTV_GEM_RING_SIZE - 1u) {
++		addr_lo |= DTV_GEM_RX_WRAP;
++	}
++	/* Write upper words and ctrl first, then clear RX_USED in word 0 last. */
++	d[1] = 0u;
++	if (g->addr64) {
++		d[2] = hi32(bus);
++		d[3] = 0u;
++	}
++	if (g->ops->dma_to_device != NULL) {
++		g->ops->dma_to_device(g->ctx, &g->rings_mem,
++				      g->rx_ring_off + (size_t)idx * g->desc_bytes, g->desc_bytes);
++	}
++	d[0] = addr_lo;
++	if (g->ops->dma_to_device != NULL) {
++		g->ops->dma_to_device(g->ctx, &g->rings_mem,
++				      g->rx_ring_off + (size_t)idx * g->desc_bytes, g->desc_bytes);
++	}
++}
++
++static void apply_link_to_ncfgr(struct dtv_gem *g)
++{
++	uint32_t ncfgr = gem_rd(g->ops, g->ctx, DTV_GEM_NCFGR);
++	ncfgr &= ~(DTV_GEM_NCFGR_GBE | DTV_GEM_NCFGR_SPD | DTV_GEM_NCFGR_FD);
++	if (g->phy.link_up) {
++		if (g->phy.speed_mbps == 1000u) {
++			ncfgr |= DTV_GEM_NCFGR_GBE;
++		} else if (g->phy.speed_mbps == 100u) {
++			ncfgr |= DTV_GEM_NCFGR_SPD;
++		}
++		if (g->phy.full_duplex) {
++			ncfgr |= DTV_GEM_NCFGR_FD;
++		}
++	}
++	gem_wr(g->ops, g->ctx, DTV_GEM_NCFGR, ncfgr);
++	(void)gem_rd(g->ops, g->ctx, DTV_GEM_NCFGR);
++}
++
++static void free_dma_all(struct dtv_gem *g)
++{
++	if (g->ops == NULL || g->ops->dma_free == NULL) {
++		return;
++	}
++	for (uint32_t i = 0u; i < g->rx_chunk_count; i++) {
++		if (g->rx_chunks[i].va != NULL) {
++			g->ops->dma_free(g->ctx, &g->rx_chunks[i]);
++		}
++	}
++	g->rx_chunk_count = 0u;
++	for (uint32_t i = 0u; i < g->tx_chunk_count; i++) {
++		if (g->tx_chunks[i].va != NULL) {
++			g->ops->dma_free(g->ctx, &g->tx_chunks[i]);
++		}
++	}
++	g->tx_chunk_count = 0u;
++	if (g->rings_mem.va != NULL) {
++		g->ops->dma_free(g->ctx, &g->rings_mem);
++	}
++}
++
++int dtv_gem_start(struct dtv_gem *g, const struct dtv_gem_ops *ops, void *ctx,
++		  const uint8_t *mac_override, uint8_t preferred_phy, bool enable_irqs)
++{
++	int rc;
++	uint32_t clk_bits;
++	uint32_t dbw_bits;
++	uint32_t speed_bits;
++	uint32_t ncfgr;
++	uint32_t dmacfg;
++	uint64_t rx_bus;
++	uint64_t tx_bus;
++	uint64_t tie_bus;
++
++	if (g == NULL || ops == NULL || ops->read32 == NULL || ops->write32 == NULL ||
++	    ops->dma_alloc == NULL || ops->dma_free == NULL) {
++		return DTV_GEM_EINVAL;
++	}
++	memset(g, 0, sizeof(*g));
++	g->ops = ops;
++	g->ctx = ctx;
++
++	rc = dtv_gem_probe(ops, ctx, &g->probe);
++	if (rc != DTV_GEM_OK) {
++		return rc;
++	}
++
++	if (mac_override != NULL) {
++		if (!dtv_gem_mac_is_valid(mac_override)) {
++			return DTV_GEM_EINVAL;
++		}
++		memcpy(g->mac, mac_override, 6u);
++	} else if (g->probe.mac_valid) {
++		memcpy(g->mac, g->probe.mac, 6u);
++	} else {
++		return DTV_GEM_EINVAL;
++	}
++
++	g->addr64 = g->probe.addr64;
++	g->desc_bytes = g->addr64 ? 16u : 8u;
++
++	/*
++	 * Allocate one 4 KiB page for RX ring (<=1024B) + TX ring (<=1024B) + tieoff (16B).
++	 * Sharing one page guarantees RX, TX, and tieoff share one upper-32-bit DMA address
++	 * (Cadence GEM has single RBQPH / TBQPH registers shared across all queues).
++	 */
++	g->rx_ring_off = 0u;
++	g->tx_ring_off = 1024u;
++	g->tieoff_off = 2048u;
++	rc = ops->dma_alloc(ctx, 4096u, 4096u, &g->rings_mem);
++	if (rc != DTV_GEM_OK) {
++		return DTV_GEM_ENOMEM;
++	}
++	memset(g->rings_mem.va, 0, g->rings_mem.size);
++
++	if (!g->addr64 && (hi32(g->rings_mem.bus) != 0u)) {
++		free_dma_all(g);
++		return DTV_GEM_EIO;
++	}
++
++	for (uint32_t i = 0u; i < DTV_GEM_CHUNK_COUNT; i++) {
++		rc = ops->dma_alloc(ctx, DTV_GEM_CHUNK_BYTES, 4096u, &g->rx_chunks[i]);
++		if (rc != DTV_GEM_OK) {
++			free_dma_all(g);
++			return DTV_GEM_ENOMEM;
++		}
++		if (!g->addr64 && hi32(g->rx_chunks[i].bus) != 0u) {
++			g->rx_chunk_count = i + 1u;
++			free_dma_all(g);
++			return DTV_GEM_EIO;
++		}
++		memset(g->rx_chunks[i].va, 0, g->rx_chunks[i].size);
++		g->rx_chunk_count = i + 1u;
++	}
++
++	for (uint32_t i = 0u; i < DTV_GEM_CHUNK_COUNT; i++) {
++		rc = ops->dma_alloc(ctx, DTV_GEM_CHUNK_BYTES, 4096u, &g->tx_chunks[i]);
++		if (rc != DTV_GEM_OK) {
++			free_dma_all(g);
++			return DTV_GEM_ENOMEM;
++		}
++		if (!g->addr64 && hi32(g->tx_chunks[i].bus) != 0u) {
++			g->tx_chunk_count = i + 1u;
++			free_dma_all(g);
++			return DTV_GEM_EIO;
++		}
++		memset(g->tx_chunks[i].va, 0, g->tx_chunks[i].size);
++		g->tx_chunk_count = i + 1u;
++	}
++
++	/* 1. Quiesce RX/TX, keep MPE set, clear stats, clear status and mask all IRQs. */
++	gem_wr(ops, ctx, DTV_GEM_NCR, DTV_GEM_NCR_MPE | DTV_GEM_NCR_CLRSTAT);
++	gem_wr(ops, ctx, DTV_GEM_TSR, DTV_GEM_TSR_ALL);
++	gem_wr(ops, ctx, DTV_GEM_RSR, DTV_GEM_RSR_ALL);
++	gem_wr(ops, ctx, DTV_GEM_PBUFRXCUT, 0u);
++	gem_wr(ops, ctx, DTV_GEM_IDR, 0xffffffffu);
++	(void)gem_rd(ops, ctx, DTV_GEM_ISR);
++	if (!g->probe.irq_cor) {
++		gem_wr(ops, ctx, DTV_GEM_ISR, 0xffffffffu);
++	}
++	for (uint32_t q = 1u; q < 8u; q++) {
++		if ((g->probe.queue_mask & (1u << q)) != 0u) {
++			gem_wr(ops, ctx, DTV_GEM_Q_IDR(q - 1u), 0xffffffffu);
++			(void)gem_rd(ops, ctx, DTV_GEM_Q_ISR(q - 1u));
++			if (!g->probe.irq_cor) {
++				gem_wr(ops, ctx, DTV_GEM_Q_ISR(q - 1u), 0xffffffffu);
++			}
++		}
++	}
++
++	/* 2. Program MAC address in SA1, clear SA2..SA4, accept multicast via hash all-ones. */
++	gem_wr(ops, ctx, DTV_GEM_SA1B, pack_mac_bottom(g->mac));
++	gem_wr(ops, ctx, DTV_GEM_SA1T, pack_mac_top(g->mac));
++	gem_wr(ops, ctx, DTV_GEM_SA2B, 0u);
++	gem_wr(ops, ctx, DTV_GEM_SA2T, 0u);
++	gem_wr(ops, ctx, DTV_GEM_SA3B, 0u);
++	gem_wr(ops, ctx, DTV_GEM_SA3T, 0u);
++	gem_wr(ops, ctx, DTV_GEM_SA4B, 0u);
++	gem_wr(ops, ctx, DTV_GEM_SA4T, 0u);
++	gem_wr(ops, ctx, DTV_GEM_HRB, 0xffffffffu);
++	gem_wr(ops, ctx, DTV_GEM_HRT, 0xffffffffu);
++
++	/* 3. Configure NCFGR: keep firmware MDC clock div (fallback /96) and bus width. */
++	clk_bits = g->probe.ncfgr & DTV_GEM_NCFGR_CLK_MASK;
++	if (clk_bits == 0u) {
++		clk_bits = 5u << DTV_GEM_NCFGR_CLK_SHIFT; /* /96 for ~200 MHz pclk */
++	}
++	dbw_bits = g->probe.ncfgr & DTV_GEM_NCFGR_DBW_MASK;
++	if (dbw_bits == 0u && g->probe.dbwdef == 2u) {
++		dbw_bits = 1u << DTV_GEM_NCFGR_DBW_SHIFT; /* 64-bit */
++	} else if (dbw_bits == 0u && g->probe.dbwdef == 4u) {
++		dbw_bits = 2u << DTV_GEM_NCFGR_DBW_SHIFT; /* 128-bit */
++	}
++	speed_bits = g->probe.ncfgr & (DTV_GEM_NCFGR_GBE | DTV_GEM_NCFGR_SPD | DTV_GEM_NCFGR_FD);
++	ncfgr = clk_bits | dbw_bits | speed_bits | DTV_GEM_NCFGR_BIG | DTV_GEM_NCFGR_DRFCS |
++		DTV_GEM_NCFGR_MTI;
++	gem_wr(ops, ctx, DTV_GEM_NCFGR, ncfgr);
++
++	/* 4. Configure DMACFG: burst 16, full RX/TX SRAM, RXBS = 2048/64 = 32, 64-bit if DAW64. */
++	dmacfg = 16u | DTV_GEM_DMACFG_RXBMS_MASK | DTV_GEM_DMACFG_TXPBMS |
++		 ((DTV_GEM_BUF_SIZE / 64u) << DTV_GEM_DMACFG_RXBS_SHIFT);
++	if (g->addr64) {
++		dmacfg |= DTV_GEM_DMACFG_ADDR64;
++	}
++	gem_wr(ops, ctx, DTV_GEM_DMACFG, dmacfg);
++
++	/* 5. Initialize RX ring (all owned by GEM), TX ring (all USED), and tieoff descriptor. */
++	for (uint32_t i = 0u; i < DTV_GEM_RING_SIZE; i++) {
++		arm_rx_desc(g, i);
++	}
++	for (uint32_t i = 0u; i < DTV_GEM_RING_SIZE; i++) {
++		uint32_t *d = tx_desc_ptr(g, i);
++		d[0] = 0u;
++		d[1] = DTV_GEM_TX_USED | ((i == DTV_GEM_RING_SIZE - 1u) ? DTV_GEM_TX_WRAP : 0u);
++		if (g->addr64) {
++			d[2] = 0u;
++			d[3] = 0u;
++		}
++	}
++	{
++		uint32_t *td = tieoff_desc_ptr(g);
++		td[0] = DTV_GEM_RX_USED | DTV_GEM_RX_WRAP;
++		td[1] = DTV_GEM_TX_USED | DTV_GEM_TX_WRAP;
++		if (g->addr64) {
++			td[2] = 0u;
++			td[3] = 0u;
++		}
++	}
++	if (ops->dma_to_device != NULL) {
++		ops->dma_to_device(ctx, &g->rings_mem, 0u, g->rings_mem.size);
++	}
++
++	g->rx_idx = 0u;
++	g->tx_head = 0u;
++	g->tx_tail = 0u;
++	g->tx_in_flight = 0u;
++
++	/* 6. Program queue base pointers (Q0 active, Q1..Q7 tied off). */
++	rx_bus = g->rings_mem.bus + (uint64_t)g->rx_ring_off;
++	tx_bus = g->rings_mem.bus + (uint64_t)g->tx_ring_off;
++	tie_bus = g->rings_mem.bus + (uint64_t)g->tieoff_off;
++	if (g->addr64) {
++		gem_wr(ops, ctx, DTV_GEM_RBQPH, hi32(rx_bus));
++		gem_wr(ops, ctx, DTV_GEM_TBQPH, hi32(tx_bus));
++	}
++	gem_wr(ops, ctx, DTV_GEM_RBQP, lo32(rx_bus));
++	gem_wr(ops, ctx, DTV_GEM_TBQP, lo32(tx_bus));
++	for (uint32_t q = 1u; q < 8u; q++) {
++		if ((g->probe.queue_mask & (1u << q)) != 0u) {
++			gem_wr(ops, ctx, DTV_GEM_Q_RBQP(q - 1u), lo32(tie_bus));
++			gem_wr(ops, ctx, DTV_GEM_Q_TBQP(q - 1u), lo32(tie_bus));
++		}
++	}
++
++	/* 7. Probe PHY via MDIO and synchronize link speed/duplex before enabling RX+TX. */
++	(void)dtv_gem_probe_phy(ops, ctx, preferred_phy, true, &g->phy);
++	if (g->phy.found) {
++		apply_link_to_ncfgr(g);
++	}
++
++	/* 8. Enable RX, TX, and MPE (flush posted write via readback). */
++	if (enable_irqs) {
++		gem_wr(ops, ctx, DTV_GEM_IER,
++		       DTV_GEM_INT_RCOMP | DTV_GEM_INT_TCOMP | DTV_GEM_INT_RXUBR |
++			   DTV_GEM_INT_ROVR | DTV_GEM_INT_HRESP);
++	}
++	gem_wr(ops, ctx, DTV_GEM_NCR, DTV_GEM_NCR_MPE | DTV_GEM_NCR_RE | DTV_GEM_NCR_TE);
++	(void)gem_rd(ops, ctx, DTV_GEM_NCR);
++
++	g->started = true;
++	return DTV_GEM_OK;
++}
++
++void dtv_gem_stop(struct dtv_gem *g)
++{
++	if (g == NULL) {
++		return;
++	}
++	if (g->started && g->ops != NULL && g->ops->write32 != NULL) {
++		gem_wr(g->ops, g->ctx, DTV_GEM_IDR, 0xffffffffu);
++		gem_wr(g->ops, g->ctx, DTV_GEM_NCR, DTV_GEM_NCR_MPE | DTV_GEM_NCR_THALT);
++		(void)gem_rd(g->ops, g->ctx, DTV_GEM_NCR);
++		g->started = false;
++	}
++	free_dma_all(g);
++}
++
++uint32_t dtv_gem_tx_reap(struct dtv_gem *g)
++{
++	uint32_t tsr;
++	uint32_t clr;
++	uint32_t reaped = 0u;
++
++	if (g == NULL || !g->started) {
++		return 0u;
++	}
++	tsr = gem_rd(g->ops, g->ctx, DTV_GEM_TSR);
++	clr = tsr & (DTV_GEM_TSR_UBR | DTV_GEM_TSR_COL | DTV_GEM_TSR_RLE | DTV_GEM_TSR_BEX |
++		     DTV_GEM_TSR_COMP | DTV_GEM_TSR_UND);
++	if (clr != 0u) {
++		gem_wr(g->ops, g->ctx, DTV_GEM_TSR, clr);
++	}
++
++	while (g->tx_in_flight > 0u) {
++		size_t off = g->tx_ring_off + (size_t)g->tx_tail * g->desc_bytes;
++		uint32_t *d;
++		uint32_t ctrl;
++		if (g->ops->dma_from_device != NULL) {
++			g->ops->dma_from_device(g->ctx, &g->rings_mem, off, g->desc_bytes);
++		}
++		d = tx_desc_ptr(g, g->tx_tail);
++		ctrl = d[1];
++		if ((ctrl & DTV_GEM_TX_USED) == 0u) {
++			break;
++		}
++		if ((ctrl & DTV_GEM_TX_ERR_MASK) != 0u) {
++			g->tx_errors++;
++		}
++		g->tx_tail = (g->tx_tail + 1u) % DTV_GEM_RING_SIZE;
++		g->tx_in_flight--;
++		reaped++;
++	}
++	return reaped;
++}
++
++int dtv_gem_tx(struct dtv_gem *g, const uint8_t *frame, size_t len)
++{
++	uint32_t slot;
++	uint8_t *buf_va = NULL;
++	uint64_t buf_bus = 0u;
++	uint32_t ci = 0u;
++	size_t boff = 0u;
++	uint32_t *d;
++	uint32_t ctrl;
++	uint32_t ncr;
++
++	if (g == NULL || !g->started) {
++		return DTV_GEM_ENODEV;
++	}
++	if (frame == NULL || len < DTV_GEM_MIN_FRAME || len > DTV_GEM_MAX_FRAME) {
++		return DTV_GEM_EINVAL;
++	}
++
++	(void)dtv_gem_tx_reap(g);
++	if (g->tx_in_flight >= DTV_GEM_RING_SIZE - 1u) {
++		return DTV_GEM_EBUSY;
++	}
++
++	slot = g->tx_head;
++	tx_buf_loc(g, slot, &buf_va, &buf_bus, &ci, &boff);
++
++	memcpy(buf_va, frame, len);
++	if (g->ops->dma_to_device != NULL) {
++		g->ops->dma_to_device(g->ctx, &g->tx_chunks[ci], boff, len);
++	}
++
++	d = tx_desc_ptr(g, slot);
++	d[0] = lo32(buf_bus);
++	if (g->addr64) {
++		d[2] = hi32(buf_bus);
++		d[3] = 0u;
++	}
++	ctrl = ((uint32_t)len & DTV_GEM_TX_LEN_MASK) | DTV_GEM_TX_LAST;
++	if (slot == DTV_GEM_RING_SIZE - 1u) {
++		ctrl |= DTV_GEM_TX_WRAP;
++	}
++	if (g->ops->dma_to_device != NULL) {
++		g->ops->dma_to_device(g->ctx, &g->rings_mem,
++				      g->tx_ring_off + (size_t)slot * g->desc_bytes, g->desc_bytes);
++	}
++	/* Clear TX_USED last so GEM sees complete buffer address and length. */
++	d[1] = ctrl;
++	if (g->ops->dma_to_device != NULL) {
++		g->ops->dma_to_device(g->ctx, &g->rings_mem,
++				      g->tx_ring_off + (size_t)slot * g->desc_bytes, g->desc_bytes);
++	}
++
++	g->tx_head = (slot + 1u) % DTV_GEM_RING_SIZE;
++	if (g->tx_head == 0u) {
++		g->tx_wraps++;
++	}
++	g->tx_in_flight++;
++	g->tx_frames++;
++	g->tx_bytes += len;
++
++	/* Ring TX doorbell and flush PCIe posted-write queue (MACB_CAPS_PCIE_POSTED_WRITES). */
++	ncr = gem_rd(g->ops, g->ctx, DTV_GEM_NCR);
++	gem_wr(g->ops, g->ctx, DTV_GEM_NCR, ncr | DTV_GEM_NCR_TSTART);
++	(void)gem_rd(g->ops, g->ctx, DTV_GEM_NCR);
++
++	return DTV_GEM_OK;
++}
++
++int dtv_gem_rx_poll(struct dtv_gem *g, uint8_t *out_buf, size_t out_cap)
++{
++	uint32_t rsr;
++
++	if (g == NULL || !g->started) {
++		return DTV_GEM_ENODEV;
++	}
++	if (out_buf == NULL || out_cap < DTV_GEM_MIN_FRAME) {
++		return DTV_GEM_EINVAL;
++	}
++
++	/* Clear latched RSR bits (BNA/OVR/REC) so RX can recover if ring filled briefly. */
++	rsr = gem_rd(g->ops, g->ctx, DTV_GEM_RSR);
++	if ((rsr & DTV_GEM_RSR_BNA) != 0u) {
++		g->rx_bna++;
++	}
++	if ((rsr & (DTV_GEM_RSR_BNA | DTV_GEM_RSR_REC | DTV_GEM_RSR_OVR)) != 0u) {
++		gem_wr(g->ops, g->ctx, DTV_GEM_RSR,
++		       rsr & (DTV_GEM_RSR_BNA | DTV_GEM_RSR_REC | DTV_GEM_RSR_OVR));
++	}
++
++	for (uint32_t tried = 0u; tried < DTV_GEM_RING_SIZE; tried++) {
++		uint32_t slot = g->rx_idx;
++		size_t doff = g->rx_ring_off + (size_t)slot * g->desc_bytes;
++		uint32_t *d;
++		uint32_t word0;
++		uint32_t ctrl;
++		uint32_t len;
++		bool single;
++		int result = 0;
++
++		if (g->ops->dma_from_device != NULL) {
++			g->ops->dma_from_device(g->ctx, &g->rings_mem, doff, g->desc_bytes);
++		}
++		d = rx_desc_ptr(g, slot);
++		word0 = d[0];
++		if ((word0 & DTV_GEM_RX_USED) == 0u) {
++			return 0;
++		}
++		ctrl = d[1];
++		len = ctrl & DTV_GEM_RX_LEN_MASK;
++		single =
++		    (ctrl & (DTV_GEM_RX_SOF | DTV_GEM_RX_EOF)) == (DTV_GEM_RX_SOF | DTV_GEM_RX_EOF);
++
++		if (single && len >= DTV_GEM_MIN_FRAME && len <= DTV_GEM_BUF_SIZE &&
++		    len <= out_cap) {
++			uint8_t *buf_va = NULL;
++			uint32_t ci = 0u;
++			size_t boff = 0u;
++			rx_buf_loc(g, slot, &buf_va, NULL, &ci, &boff);
++			if (g->ops->dma_from_device != NULL) {
++				g->ops->dma_from_device(g->ctx, &g->rx_chunks[ci], boff, len);
++			}
++			memcpy(out_buf, buf_va, len);
++			g->rx_frames++;
++			g->rx_bytes += len;
++			result = (int)len;
++		} else {
++			g->rx_drops++;
++		}
++
++		arm_rx_desc(g, slot);
++		g->rx_idx = (slot + 1u) % DTV_GEM_RING_SIZE;
++		if (g->rx_idx == 0u) {
++			g->rx_wraps++;
++		}
++		if (result > 0) {
++			return result;
++		}
++	}
++	return 0;
++}
++
++int dtv_gem_poll_link(struct dtv_gem *g)
++{
++	bool old_up;
++	uint32_t old_speed;
++	bool old_fd;
++	struct dtv_gem_phy_info updated;
++
++	if (g == NULL || !g->started || !g->phy.found) {
++		return 0;
++	}
++	old_up = g->phy.link_up;
++	old_speed = g->phy.speed_mbps;
++	old_fd = g->phy.full_duplex;
++
++	memset(&updated, 0, sizeof(updated));
++	if (read_phy_regs(g->ops, g->ctx, g->phy.addr, &updated) != DTV_GEM_OK) {
++		return 0;
++	}
++	g->phy = updated;
++	if (updated.link_up != old_up || updated.speed_mbps != old_speed ||
++	    updated.full_duplex != old_fd) {
++		apply_link_to_ncfgr(g);
++		return 1;
++	}
++	return 0;
++}
++
++void dtv_gem_set_promisc(struct dtv_gem *g, bool enable)
++{
++	uint32_t ncfgr;
++
++	if (g == NULL || !g->started) {
++		return;
++	}
++	ncfgr = gem_rd(g->ops, g->ctx, DTV_GEM_NCFGR);
++	if (enable) {
++		ncfgr |= DTV_GEM_NCFGR_CAF;
++	} else {
++		ncfgr &= ~DTV_GEM_NCFGR_CAF;
++	}
++	gem_wr(g->ops, g->ctx, DTV_GEM_NCFGR, ncfgr);
++	(void)gem_rd(g->ops, g->ctx, DTV_GEM_NCFGR);
++}
+diff --git a/iokit/Kernel/arm/dtv_gem.h b/iokit/Kernel/arm/dtv_gem.h
+new file mode 100644
+index 0000000..9d89e77
+--- /dev/null
++++ b/iokit/Kernel/arm/dtv_gem.h
+@@ -0,0 +1,384 @@
++/*
++ * dtv_gem.h: Cadence GEM (Gigabit Ethernet MAC) plain-C hardware core for RP1 on Raspberry Pi 5.
++ *
++ * No XNU or IOKit headers: compiles both inside XNU and standalone on the host against
++ * tests/dtv_gem_host.c with -Weverything -Werror.
++ *
++ * Register offsets and bitfields are cited from Linux drivers/net/ethernet/cadence/macb.h
++ * and macb_main.c (raspberrypi/linux f8b81668, read only, never copied) and IEEE 802.3
++ * Clause 22 MII management registers.
++ */
++
++#ifndef DTV_GEM_H
++#define DTV_GEM_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* RP1 BAR1 offsets (include/dt-bindings/mfd/rp1.h). */
++#define DTV_RP1_ETH_IP_OFFSET 0x100000u
++#define DTV_RP1_ETH_IP_SIZE 0x4000u
++#define DTV_RP1_ETH_CFG_OFFSET 0x104000u
++#define DTV_RP1_ETH_CFG_SIZE 0x1000u
++
++/* Cadence GEM register offsets (relative to ETH_IP). */
++#define DTV_GEM_NCR 0x0000u
++#define DTV_GEM_NCFGR 0x0004u
++#define DTV_GEM_NSR 0x0008u
++#define DTV_GEM_USRIO 0x000cu
++#define DTV_GEM_DMACFG 0x0010u
++#define DTV_GEM_TSR 0x0014u
++#define DTV_GEM_RBQP 0x0018u
++#define DTV_GEM_TBQP 0x001cu
++#define DTV_GEM_RSR 0x0020u
++#define DTV_GEM_ISR 0x0024u
++#define DTV_GEM_IER 0x0028u
++#define DTV_GEM_IDR 0x002cu
++#define DTV_GEM_IMR 0x0030u
++#define DTV_GEM_MAN 0x0034u
++#define DTV_GEM_PBUFRXCUT 0x0044u
++#define DTV_GEM_JML 0x0048u
++#define DTV_GEM_AMP 0x0054u
++#define DTV_GEM_INTMOD 0x005cu
++#define DTV_GEM_HRB 0x0080u
++#define DTV_GEM_HRT 0x0084u
++#define DTV_GEM_SA1B 0x0088u
++#define DTV_GEM_SA1T 0x008cu
++#define DTV_GEM_SA2B 0x0090u
++#define DTV_GEM_SA2T 0x0094u
++#define DTV_GEM_SA3B 0x0098u
++#define DTV_GEM_SA3T 0x009cu
++#define DTV_GEM_SA4B 0x00a0u
++#define DTV_GEM_SA4T 0x00a4u
++#define DTV_GEM_MID 0x00fcu
++#define DTV_GEM_TXCNT 0x0108u
++#define DTV_GEM_RXCNT 0x0158u
++#define DTV_GEM_DCFG1 0x0280u
++#define DTV_GEM_DCFG2 0x0284u
++#define DTV_GEM_DCFG5 0x0290u
++#define DTV_GEM_DCFG6 0x0294u
++#define DTV_GEM_DCFG8 0x029cu
++#define DTV_GEM_DCFG10 0x02a4u
++#define DTV_GEM_DCFG12 0x02acu
++#define DTV_GEM_TBQPH 0x04c8u
++#define DTV_GEM_RBQPH 0x04d4u
++
++/* Multi-queue registers (hw_q >= 1, index q_idx = hw_q - 1). */
++#define DTV_GEM_Q_ISR(q_idx) (0x0400u + ((q_idx) << 2))
++#define DTV_GEM_Q_TBQP(q_idx) (0x0440u + ((q_idx) << 2))
++#define DTV_GEM_Q_RBQP(q_idx) (0x0480u + ((q_idx) << 2))
++#define DTV_GEM_Q_RBQS(q_idx) (0x04a0u + ((q_idx) << 2))
++#define DTV_GEM_Q_IER(q_idx) (0x0600u + ((q_idx) << 2))
++#define DTV_GEM_Q_IDR(q_idx) (0x0620u + ((q_idx) << 2))
++#define DTV_GEM_Q_IMR(q_idx) (0x0640u + ((q_idx) << 2))
++
++/* NCR bits */
++#define DTV_GEM_NCR_RE (1u << 2)
++#define DTV_GEM_NCR_TE (1u << 3)
++#define DTV_GEM_NCR_MPE (1u << 4)
++#define DTV_GEM_NCR_CLRSTAT (1u << 5)
++#define DTV_GEM_NCR_TSTART (1u << 9)
++#define DTV_GEM_NCR_THALT (1u << 10)
++
++/* NCFGR bits */
++#define DTV_GEM_NCFGR_SPD (1u << 0)
++#define DTV_GEM_NCFGR_FD (1u << 1)
++#define DTV_GEM_NCFGR_JFRAME (1u << 3)
++#define DTV_GEM_NCFGR_CAF (1u << 4)
++#define DTV_GEM_NCFGR_NBC (1u << 5)
++#define DTV_GEM_NCFGR_MTI (1u << 6)
++#define DTV_GEM_NCFGR_BIG (1u << 8)
++#define DTV_GEM_NCFGR_GBE (1u << 10)
++#define DTV_GEM_NCFGR_PAE (1u << 13)
++#define DTV_GEM_NCFGR_RBOF_SHIFT 14u
++#define DTV_GEM_NCFGR_RBOF_MASK (3u << 14)
++#define DTV_GEM_NCFGR_DRFCS (1u << 17)
++#define DTV_GEM_NCFGR_CLK_SHIFT 18u
++#define DTV_GEM_NCFGR_CLK_MASK (7u << 18)
++#define DTV_GEM_NCFGR_DBW_SHIFT 21u
++#define DTV_GEM_NCFGR_DBW_MASK (3u << 21)
++#define DTV_GEM_NCFGR_RXCOEN (1u << 24)
++
++/* NSR bits */
++#define DTV_GEM_NSR_LINK (1u << 0)
++#define DTV_GEM_NSR_MDIO (1u << 1)
++#define DTV_GEM_NSR_IDLE (1u << 2)
++
++/* DMACFG bits */
++#define DTV_GEM_DMACFG_FBLDO_MASK 0x1fu
++#define DTV_GEM_DMACFG_ENDIA_DESC (1u << 6)
++#define DTV_GEM_DMACFG_ENDIA_PKT (1u << 7)
++#define DTV_GEM_DMACFG_RXBMS_MASK (3u << 8)
++#define DTV_GEM_DMACFG_TXPBMS (1u << 10)
++#define DTV_GEM_DMACFG_TXCOEN (1u << 11)
++#define DTV_GEM_DMACFG_RXBS_SHIFT 16u
++#define DTV_GEM_DMACFG_RXBS_MASK (0xffu << 16)
++#define DTV_GEM_DMACFG_RXEXT (1u << 28)
++#define DTV_GEM_DMACFG_TXEXT (1u << 29)
++#define DTV_GEM_DMACFG_ADDR64 (1u << 30)
++
++/* TSR bits */
++#define DTV_GEM_TSR_UBR (1u << 0)
++#define DTV_GEM_TSR_COL (1u << 1)
++#define DTV_GEM_TSR_RLE (1u << 2)
++#define DTV_GEM_TSR_TGO (1u << 3)
++#define DTV_GEM_TSR_BEX (1u << 4)
++#define DTV_GEM_TSR_COMP (1u << 5)
++#define DTV_GEM_TSR_UND (1u << 6)
++#define DTV_GEM_TSR_ALL 0xffu
++
++/* RSR bits */
++#define DTV_GEM_RSR_BNA (1u << 0)
++#define DTV_GEM_RSR_REC (1u << 1)
++#define DTV_GEM_RSR_OVR (1u << 2)
++#define DTV_GEM_RSR_ALL 0x0fu
++
++/* ISR/IER/IDR/IMR bits */
++#define DTV_GEM_INT_RCOMP (1u << 1)
++#define DTV_GEM_INT_RXUBR (1u << 2)
++#define DTV_GEM_INT_TXUBR (1u << 3)
++#define DTV_GEM_INT_TUND (1u << 4)
++#define DTV_GEM_INT_RLE (1u << 5)
++#define DTV_GEM_INT_TXERR (1u << 6)
++#define DTV_GEM_INT_TCOMP (1u << 7)
++#define DTV_GEM_INT_ROVR (1u << 10)
++#define DTV_GEM_INT_HRESP (1u << 11)
++
++/* MAN (MDIO Clause 22) */
++#define DTV_GEM_MAN_C22_READ(phy, reg)                                                             \
++	((1u << 30) | (2u << 28) | (((uint32_t)(phy) & 0x1fu) << 23) |                             \
++	 (((uint32_t)(reg) & 0x1fu) << 18) | (2u << 16))
++#define DTV_GEM_MAN_C22_WRITE(phy, reg, val)                                                       \
++	((1u << 30) | (1u << 28) | (((uint32_t)(phy) & 0x1fu) << 23) |                             \
++	 (((uint32_t)(reg) & 0x1fu) << 18) | (2u << 16) | ((uint32_t)(val) & 0xffffu))
++#define DTV_GEM_MAN_DATA_MASK 0xffffu
++
++/* MID / DCFG fields */
++#define DTV_GEM_MID_IDNUM(mid) (((mid) >> 16) & 0xfffu)
++#define DTV_GEM_MID_REV(mid) ((mid) & 0xffffu)
++#define DTV_GEM_DCFG1_IRQCOR (1u << 23)
++#define DTV_GEM_DCFG1_DBWDEF(d1) (((d1) >> 25) & 0x7u)
++#define DTV_GEM_DCFG6_DAW64 (1u << 23)
++#define DTV_GEM_DCFG6_QMASK(d6) (((d6) & 0xffu) | 0x1u)
++
++/* Descriptor bits */
++#define DTV_GEM_RX_USED (1u << 0)
++#define DTV_GEM_RX_WRAP (1u << 1)
++#define DTV_GEM_RX_ADDR_MASK 0xfffffffcu
++#define DTV_GEM_RX_LEN_MASK 0x1fffu
++#define DTV_GEM_RX_SOF (1u << 14)
++#define DTV_GEM_RX_EOF (1u << 15)
++
++#define DTV_GEM_TX_LEN_MASK 0x3fffu
++#define DTV_GEM_TX_LAST (1u << 15)
++#define DTV_GEM_TX_NOCRC (1u << 16)
++#define DTV_GEM_TX_ERR_MASK ((1u << 27) | (1u << 28) | (1u << 29))
++#define DTV_GEM_TX_WRAP (1u << 30)
++#define DTV_GEM_TX_USED (1u << 31)
++
++/* Standard IEEE 802.3 Clause 22 PHY registers */
++#define DTV_MII_BMCR 0u
++#define DTV_MII_BMSR 1u
++#define DTV_MII_PHYSID1 2u
++#define DTV_MII_PHYSID2 3u
++#define DTV_MII_ANAR 4u
++#define DTV_MII_ANLPAR 5u
++#define DTV_MII_CTRL1000 9u
++#define DTV_MII_STAT1000 10u
++
++#define DTV_BMSR_LSTATUS (1u << 2)
++#define DTV_BMSR_ANEGCOMPLETE (1u << 5)
++#define DTV_BMSR_ESTATEN (1u << 8)
++#define DTV_ANAR_10HD (1u << 5)
++#define DTV_ANAR_10FD (1u << 6)
++#define DTV_ANAR_100HD (1u << 7)
++#define DTV_ANAR_100FD (1u << 8)
++#define DTV_CTRL1000_1000HD (1u << 8)
++#define DTV_CTRL1000_1000FD (1u << 9)
++#define DTV_STAT1000_1000HD (1u << 10)
++#define DTV_STAT1000_1000FD (1u << 11)
++
++/* Ring geometry */
++#define DTV_GEM_RING_SIZE 64u
++#define DTV_GEM_BUF_SIZE 2048u /* 32 * 64B (fits in DMACFG.RXBS = 32) */
++#define DTV_GEM_MAX_FRAME 1536u
++#define DTV_GEM_MIN_FRAME 14u
++
++/* Error codes */
++#define DTV_GEM_OK 0
++#define DTV_GEM_EINVAL (-22)
++#define DTV_GEM_ENODEV (-19)
++#define DTV_GEM_ETIMEDOUT (-60)
++#define DTV_GEM_ENOMEM (-12)
++#define DTV_GEM_EBUSY (-16)
++#define DTV_GEM_EIO (-5)
++
++struct dtv_gem_dma {
++	void *va;
++	uint64_t bus; /* PCIe DMA address as seen by RP1 */
++	size_t size;
++};
++
++struct dtv_gem_ops {
++	uint32_t (*read32)(void *ctx, uint32_t offset);
++	void (*write32)(void *ctx, uint32_t offset, uint32_t value);
++	void (*udelay)(void *ctx, uint32_t usec);
++	void (*dma_to_device)(void *ctx, const struct dtv_gem_dma *buf, size_t off, size_t len);
++	void (*dma_from_device)(void *ctx, const struct dtv_gem_dma *buf, size_t off, size_t len);
++	int (*dma_alloc)(void *ctx, size_t size, size_t align, struct dtv_gem_dma *out);
++	void (*dma_free)(void *ctx, struct dtv_gem_dma *buf);
++};
++
++/* Snapshot returned by read-only dtv_gem_probe(). */
++struct dtv_gem_probe_info {
++	uint32_t mid;
++	uint16_t idnum;
++	uint16_t rev;
++	uint32_t ncr;
++	uint32_t ncfgr;
++	uint32_t nsr;
++	uint32_t usrio;
++	uint32_t dmacfg;
++	uint32_t tsr;
++	uint32_t rsr;
++	uint32_t imr;
++	uint32_t rbqp;
++	uint32_t tbqp;
++	uint32_t rbqph;
++	uint32_t tbqph;
++	uint32_t sa1b;
++	uint32_t sa1t;
++	uint32_t dcfg1;
++	uint32_t dcfg2;
++	uint32_t dcfg5;
++	uint32_t dcfg6;
++	uint32_t dcfg8;
++	uint32_t dcfg10;
++	uint32_t dcfg12;
++	uint32_t amp;
++	uint32_t pbufrxcut;
++	uint32_t queue_mask;
++	uint8_t num_queues;
++	bool addr64;
++	bool irq_cor;
++	uint8_t dbwdef;
++	bool mac_valid;
++	uint8_t mac[6];
++};
++
++struct dtv_gem_phy_info {
++	bool found;
++	uint8_t addr;
++	uint16_t id1;
++	uint16_t id2;
++	uint32_t phy_id;
++	uint16_t bmcr;
++	uint16_t bmsr;
++	uint16_t anar;
++	uint16_t anlpar;
++	uint16_t ctrl1000;
++	uint16_t stat1000;
++	bool link_up;
++	uint32_t speed_mbps; /* 0, 10, 100, 1000 */
++	bool full_duplex;
++};
++
++struct dtv_gem {
++	const struct dtv_gem_ops *ops;
++	void *ctx;
++	struct dtv_gem_probe_info probe;
++	struct dtv_gem_phy_info phy;
++
++	bool started;
++	bool addr64;
++	uint32_t desc_bytes; /* 8 (32-bit) or 16 (64-bit) */
++	uint8_t mac[6];
++
++	/* DMA allocations: rings_mem holds RX ring + TX ring + tieoff desc in one page. */
++	struct dtv_gem_dma rings_mem;
++	size_t rx_ring_off;
++	size_t tx_ring_off;
++	size_t tieoff_off;
++
++	/* Data buffers: 8 chunks of 16 KiB each for RX and TX (8 * 8 * 2 KiB = 64 buffers). */
++	struct dtv_gem_dma rx_chunks[8];
++	struct dtv_gem_dma tx_chunks[8];
++	uint32_t rx_chunk_count;
++	uint32_t tx_chunk_count;
++
++	uint32_t rx_idx;  /* Next RX descriptor to inspect */
++	uint32_t tx_head; /* Next TX descriptor to submit */
++	uint32_t tx_tail; /* Oldest un-reaped TX descriptor */
++	uint32_t tx_in_flight;
++
++	/* Counters */
++	uint64_t rx_frames;
++	uint64_t rx_bytes;
++	uint64_t rx_drops;
++	uint64_t rx_bna;
++	uint64_t tx_frames;
++	uint64_t tx_bytes;
++	uint64_t tx_errors;
++	uint64_t rx_wraps;
++	uint64_t tx_wraps;
++};
++
++/* Strictly read-only: performs zero register writes. */
++int dtv_gem_probe(const struct dtv_gem_ops *ops, void *ctx, struct dtv_gem_probe_info *out);
++
++/* MDIO Clause 22 read/write (requires NCR.MPE set; probe_phy sets MPE only if allow_mpe_enable). */
++int dtv_gem_mdio_read(const struct dtv_gem_ops *ops, void *ctx, uint8_t phy_addr, uint8_t reg,
++		      uint16_t *out);
++int dtv_gem_mdio_write(const struct dtv_gem_ops *ops, void *ctx, uint8_t phy_addr, uint8_t reg,
++		       uint16_t val);
++
++/* Probe PHY at preferred_addr (or scan 0..31 if not found at preferred_addr). */
++int dtv_gem_probe_phy(const struct dtv_gem_ops *ops, void *ctx, uint8_t preferred_addr,
++		      bool allow_mpe_enable, struct dtv_gem_phy_info *out);
++
++/* Check if a 6-byte MAC address is valid unicast non-zero. */
++bool dtv_gem_mac_is_valid(const uint8_t mac[6]);
++
++/*
++ * Start GEM: probe hardware, verify/apply MAC (uses firmware SA1 if mac_override is NULL),
++ * allocate RX/TX rings + buffers, program DMACFG/NCFGR/SA1/RBQP/TBQP/tieoff, enable RX+TX,
++ * probe PHY and synchronize link speed/duplex into NCFGR.
++ */
++int dtv_gem_start(struct dtv_gem *g, const struct dtv_gem_ops *ops, void *ctx,
++		  const uint8_t *mac_override, uint8_t preferred_phy, bool enable_irqs);
++
++/* Stop RX/TX, disable interrupts, and release DMA allocations. */
++void dtv_gem_stop(struct dtv_gem *g);
++
++/* Reap completed TX descriptors; returns number of reclaimed slots. */
++uint32_t dtv_gem_tx_reap(struct dtv_gem *g);
++
++/* Queue one Ethernet frame (14..1536 bytes, without FCS) for TX and ring TSTART doorbell. */
++int dtv_gem_tx(struct dtv_gem *g, const uint8_t *frame, size_t len);
++
++/*
++ * Poll one received frame from the RX ring into out_buf (up to out_cap bytes).
++ * Returns:
++ *   > 0 : frame length written to out_buf
++ *   0   : no complete frame available
++ *   < 0 : error
++ */
++int dtv_gem_rx_poll(struct dtv_gem *g, uint8_t *out_buf, size_t out_cap);
++
++/* Poll PHY link status and update NCFGR (GBE/SPD/FD) if link state changed. Returns 1 if changed.
++ */
++int dtv_gem_poll_link(struct dtv_gem *g);
++
++/* Enable or disable promiscuous mode (NCFGR.CAF). */
++void dtv_gem_set_promisc(struct dtv_gem *g, bool enable);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* DTV_GEM_H */
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index e061f9b..ee0aab1 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -97,6 +97,11 @@ const char * gIOKernelConfigTables =
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = DtvXHCI;"
+     "   },"
++    "   {"
++    "     'IOClass'         = DtvEthernet;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = DtvEthernet;"
++    "   },"
+ #endif
+     "   {"
+     "     'IOClass'         = IOPanicPlatform;"
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+index 2a64e1d..d399ebb 100644
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -28,3 +28,5 @@ iokit/Kernel/arm/dtv_pcie_ecam.c                               optional iokitcpp
+ iokit/Kernel/arm/DtvPCIe.cpp                                   optional iokitcpp
+ iokit/Kernel/arm/dtv_pcie_brcm.c                               optional iokitcpp
+ iokit/Kernel/arm/dtv_dwc3.c                                    optional iokitcpp
++iokit/Kernel/arm/dtv_gem.c                                     optional iokitcpp
++iokit/Kernel/arm/DtvEthernet.cpp                               optional iokitcpp
+-- 
+2.52.0
+

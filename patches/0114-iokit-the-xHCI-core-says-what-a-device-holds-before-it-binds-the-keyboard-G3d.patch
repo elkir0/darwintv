@@ -1,0 +1,240 @@
+From 2713bdd329ae4e954c10582c60559be245b17b33 Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Mon, 14 Dec 2026 10:31:57 -0400
+Subject: [PATCH] iokit: the xHCI core says what a device holds before it binds
+ the keyboard
+
+The kernel bound the boot keyboard of the transceiver of the board
+(045e:0745) and printed that interface alone; what the device holds
+beside it was presumed, never read.
+
+dtv_xhci_walk_config() walks a configuration descriptor and hands each
+interface descriptor (U/9.6.5) and each endpoint descriptor after it
+(U/9.6.6) to two callbacks; the keyboard attach prints them with the
+vendor and product id: the class, the subclass and the protocol of each
+interface, the address, the type and the direction of each endpoint, its
+wMaxPacketSize and its bInterval.  A configuration without an interface
+is an error; a NULL callback is skipped.
+
+The fake controller's log is checked on the receiver (tests/
+dtv_xhci_host.c: 10 checks more, 187 in all); the first run caught a
+table of endpoint types that was wrong: 3 is interrupt, 2 is control.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ iokit/Kernel/arm/dtv_xhci.c | 137 ++++++++++++++++++++++++++++++++++++
+ iokit/Kernel/arm/dtv_xhci.h |  29 ++++++++
+ 2 files changed, 166 insertions(+)
+
+diff --git a/iokit/Kernel/arm/dtv_xhci.c b/iokit/Kernel/arm/dtv_xhci.c
+index 2d844ac..fbad258 100644
+--- a/iokit/Kernel/arm/dtv_xhci.c
++++ b/iokit/Kernel/arm/dtv_xhci.c
+@@ -460,6 +460,85 @@ int dtv_xhci_find_msd(const uint8_t *cfg, size_t len, struct dtv_xhci_msd_desc *
+ 	return DTV_XHCI_ENOTSUP;
+ }
+ 
++/* The base classes a device of the bench was met under; another one is printed by its code. */
++static const char *class_name(uint8_t cls)
++{
++	switch (cls) {
++	case 0x01u:
++		return "audio";
++	case 0x02u:
++		return "CDC-control";
++	case 0x03u:
++		return "HID";
++	case 0x08u:
++		return "mass storage";
++	case 0x09u:
++		return "hub";
++	case 0x0au:
++		return "CDC-data";
++	case 0x0eu:
++		return "video";
++	case 0xe0u:
++		return "wireless controller";
++	case 0xefu:
++		return "miscellaneous";
++	case 0xfeu:
++		return "application specific";
++	case 0xffu:
++		return "vendor specific";
++	default:
++		return "other";
++	}
++}
++
++int dtv_xhci_walk_config(const uint8_t *cfg, size_t len, dtv_xhci_say_iface_fn iface,
++			 dtv_xhci_say_ep_fn endpoint, void *ctx)
++{
++	struct dtv_xhci_iface_desc cur;
++	size_t pos = 0;
++	unsigned int count = 0;
++
++	if (cfg == NULL || len < 9u || cfg[0] < 9u || cfg[1] != DTV_USB_DT_CONFIG) {
++		return DTV_XHCI_EIO;
++	}
++	memset(&cur, 0, sizeof(cur));
++	while (len - pos >= 2u) {
++		uint8_t blen = cfg[pos];
++		uint8_t type = cfg[pos + 1u];
++
++		if (blen < 2u || blen > len - pos) {
++			break; /* malformed or cut: stop, never loop */
++		}
++		if (type == DTV_USB_DT_INTERFACE && blen >= 9u) {
++			/* U/§9.6.5: bInterfaceNumber 2, bAlternateSetting 3, bNumEndpoints 4, class 5,
++			 * subclass 6, protocol 7. */
++			cur.number = cfg[pos + 2u];
++			cur.alt_setting = cfg[pos + 3u];
++			cur.endpoints = cfg[pos + 4u];
++			cur.class_code = cfg[pos + 5u];
++			cur.subclass = cfg[pos + 6u];
++			cur.protocol = cfg[pos + 7u];
++			count++;
++			if (iface != NULL) {
++				iface(ctx, &cur);
++			}
++		} else if (type == DTV_USB_DT_ENDPOINT && blen >= 7u && endpoint != NULL) {
++			/* U/§9.6.6: bEndpointAddress 2, bmAttributes 3, wMaxPacketSize 4..5, bInterval 6.
++			 */
++			struct dtv_xhci_ep_desc ep;
++
++			ep.interface = cur.number;
++			ep.address = cfg[pos + 2u];
++			ep.attributes = cfg[pos + 3u];
++			ep.max_packet = (uint16_t)(cfg[pos + 4u] | ((uint16_t)cfg[pos + 5u] << 8));
++			ep.interval = cfg[pos + 6u];
++			endpoint(ctx, &ep);
++		}
++		pos += blen;
++	}
++	return count == 0u ? DTV_XHCI_EIO : (int)count;
++}
++
+ /* T/§10: 0x00 is no event, 0x01..0x03 are error codes; none of them is a key. */
+ static inline bool is_key(uint8_t usage)
+ {
+@@ -1571,6 +1650,60 @@ static void release_slot(struct dtv_xhci *x, uint32_t slot, int rc)
+ 	dcbaa_set(x, slot, 0);
+ }
+ 
++/* What a device holds, said on the log: each interface, then each of its endpoints. */
++struct dtv_xhci_say {
++	struct dtv_xhci *x;
++	uint16_t vid;
++	uint16_t pid;
++};
++
++static void say_iface(void *ctx, const struct dtv_xhci_iface_desc *d)
++{
++	struct dtv_xhci_say *say = ctx;
++
++	say->x->ops->log(say->x->ctx,
++			 "dtv xhci: %04x:%04x: interface %u: class 0x%02x (%s), subclass 0x%02x, "
++			 "protocol 0x%02x, %u endpoint(s)\n",
++			 (unsigned int)say->vid, (unsigned int)say->pid, d->number, d->class_code,
++			 class_name(d->class_code), d->subclass, d->protocol, d->endpoints);
++}
++
++static void say_endpoint(void *ctx, const struct dtv_xhci_ep_desc *d)
++{
++	struct dtv_xhci_say *say = ctx;
++	const char *kind;
++	const char *dir = (d->address & 0x80u) != 0u ? "IN" : "OUT";
++
++	/* U/§9.6.6: bmAttributes bits 1:0: 0 isochronous, 1 bulk, 2 control, 3 interrupt. */
++	switch (d->attributes & 0x03u) {
++	case 0x00u:
++		kind = "isochronous";
++		break;
++	case 0x01u:
++		kind = "bulk";
++		break;
++	case 0x02u:
++		kind = "control";
++		break;
++	default:
++		kind = "interrupt";
++		break;
++	}
++	say->x->ops->log(say->x->ctx,
++			 "dtv xhci: %04x:%04x: interface %u: endpoint 0x%02x: %s %s, wMaxPacketSize "
++			 "0x%04x, bInterval %u\n",
++			 (unsigned int)say->vid, (unsigned int)say->pid, d->interface, d->address, kind,
++			 dir, (unsigned int)d->max_packet, d->interval);
++}
++
++static void say_config(struct dtv_xhci *x, uint32_t cfg_got)
++{
++	struct dtv_xhci_say say = { x, x->vid, x->pid };
++
++	(void)dtv_xhci_walk_config((const uint8_t *)x->ctrl.va, cfg_got, say_iface, say_endpoint,
++				   &say);
++}
++
+ int dtv_xhci_attach_keyboard(struct dtv_xhci *x)
+ {
+ 	uint32_t scan_port = 1u;
+@@ -1636,6 +1769,10 @@ int dtv_xhci_attach_keyboard(struct dtv_xhci *x)
+ 		if (rc == DTV_XHCI_OK) {
+ 			rc = read_config_raw(x, slot, &x->ep0, &cfg_got);
+ 		}
++		if (rc == DTV_XHCI_OK) {
++			/* What the device holds is read and printed, never presumed (L13). */
++			say_config(x, cfg_got);
++		}
+ 		if (rc == DTV_XHCI_OK) {
+ 			if (dtv_xhci_find_boot_keyboard((const uint8_t *)x->ctrl.va, cfg_got,
+ 							&x->kbd) != DTV_XHCI_OK) {
+diff --git a/iokit/Kernel/arm/dtv_xhci.h b/iokit/Kernel/arm/dtv_xhci.h
+index 810469c..2e83988 100644
+--- a/iokit/Kernel/arm/dtv_xhci.h
++++ b/iokit/Kernel/arm/dtv_xhci.h
+@@ -299,6 +299,25 @@ struct dtv_xhci_kbd_desc {
+ 	uint8_t interval;     /* bInterval */
+ };
+ 
++/* What a configuration descriptor says of one interface and of one of its endpoints
++ * (U/§9.6.5, U/§9.6.6), for dtv_xhci_walk_config() to say what a device holds. */
++struct dtv_xhci_iface_desc {
++	uint8_t number;      /* bInterfaceNumber */
++	uint8_t alt_setting; /* bAlternateSetting */
++	uint8_t endpoints;   /* bNumEndpoints */
++	uint8_t class_code;  /* bInterfaceClass */
++	uint8_t subclass;    /* bInterfaceSubClass */
++	uint8_t protocol;    /* bInterfaceProtocol */
++};
++
++struct dtv_xhci_ep_desc {
++	uint8_t interface;   /* the interface the endpoint follows */
++	uint8_t address;     /* bEndpointAddress: bit 7 set is IN */
++	uint8_t attributes;  /* bmAttributes: bits 1:0 the type */
++	uint16_t max_packet; /* wMaxPacketSize */
++	uint8_t interval;    /* bInterval */
++};
++
+ /* What a configuration descriptor says of a Mass Storage Bulk-Only Transport interface. */
+ struct dtv_xhci_msd_desc {
+ 	uint8_t config_value; /* bConfigurationValue */
+@@ -490,6 +509,16 @@ void dtv_xhci_stop(struct dtv_xhci *x);
+  */
+ int dtv_xhci_find_boot_keyboard(const uint8_t *cfg, size_t len, struct dtv_xhci_kbd_desc *out);
+ 
++/*
++ * Say what a configuration holds: iface() for each interface descriptor, endpoint() for each
++ * endpoint descriptor after it; a NULL callback is skipped. Answers the number of interfaces,
++ * DTV_XHCI_EIO when there is none.
++ */
++typedef void (*dtv_xhci_say_iface_fn)(void *ctx, const struct dtv_xhci_iface_desc *d);
++typedef void (*dtv_xhci_say_ep_fn)(void *ctx, const struct dtv_xhci_ep_desc *d);
++int dtv_xhci_walk_config(const uint8_t *cfg, size_t len, dtv_xhci_say_iface_fn iface,
++			 dtv_xhci_say_ep_fn endpoint, void *ctx);
++
+ /*
+  * Compare two boot reports and call key() for every change: releases first (modifiers, then
+  * keys), then presses (modifiers, then keys), usage page 0x07.  A report that holds
+-- 
+2.52.0
+

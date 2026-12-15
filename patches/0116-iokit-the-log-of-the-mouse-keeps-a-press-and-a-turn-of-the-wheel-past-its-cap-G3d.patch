@@ -1,0 +1,58 @@
+From 1b2b85f7fa0cef2dc6d2359bfe945a910749e065 Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Mon, 14 Dec 2026 11:55:24 -0400
+Subject: [PATCH] iokit: the log of the mouse keeps a press and a turn of the
+ wheel past its cap
+
+DtvHIDMouse logs its first forty reports and counts the others.  On the
+board (2026-12-14, the boot of patch 0115) the author moved the mouse
+and the forty were movements with no button and no wheel; a click that
+followed would have left no line.
+
+Past the cap, a report whose buttons or wheel differ from the report
+before is still logged, two hundred times at most.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ iokit/Kernel/arm/hid/DtvHID.cpp | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/hid/DtvHID.cpp b/iokit/Kernel/arm/hid/DtvHID.cpp
+index 8ac0493..b414bbe 100644
+--- a/iokit/Kernel/arm/hid/DtvHID.cpp
++++ b/iokit/Kernel/arm/hid/DtvHID.cpp
+@@ -104,6 +104,7 @@
+ 
+ #define DTV_HID_KEY_LOG_MAX 20	    /* key events logged, then counted only */
+ #define DTV_HID_MOUSE_LOG_MAX 40    /* mouse reports logged, then counted only */
++#define DTV_HID_MOUSE_CHANGE_LOG_MAX 200 /* past that cap, the reports that press, release or turn the wheel */
+ #define DTV_HID_TEST_PRESSES 6	    /* dtvhid_test: presses of Right Arrow */
+ #define DTV_HID_TEST_HOLD_MS 100    /* from a press to its release */
+ #define DTV_HID_TEST_PERIOD_MS 5000 /* from a press to the next */
+@@ -721,6 +722,7 @@ OSDefineMetaClassAndStructors(DtvHIDMouse, IOHIDEventService);
+ static DtvHIDMouse *dtv_hid_mouse;
+ static volatile SInt32 dtv_hid_mouse_events;  /* reports handed to the service */
+ static volatile SInt32 dtv_hid_mouse_dropped; /* arrived before the service */
++static volatile SInt32 dtv_hid_mouse_changes; /* past the cap: a press, a release, a turn of the wheel */
+ 
+ bool DtvHIDMouse::start(IOService *provider)
+ {
+@@ -821,7 +823,14 @@ void DtvHIDMouse::move(int dx, int dy, int wheel, uint32_t buttons)
+ 	}
+ 
+ 	n = OSIncrementAtomic(&dtv_hid_mouse_events) + 1;
+-	if (n <= DTV_HID_MOUSE_LOG_MAX) {
++	/*
++	 * Past the cap, a report that presses, releases or turns the wheel is still said: on the
++	 * board (2026-12-14) the first log of a mouse was filled by its movement alone, and a click
++	 * that followed left no line.
++	 */
++	if (n <= DTV_HID_MOUSE_LOG_MAX ||
++	    ((wheel != 0 || buttons != was) &&
++	     OSIncrementAtomic(&dtv_hid_mouse_changes) < DTV_HID_MOUSE_CHANGE_LOG_MAX)) {
+ 		IOLog("dtv hid: mouse dx=%d dy=%d wheel=%d buttons=0x%x -> %u client(s)\n", dx, dy, wheel,
+ 		      buttons, count);
+ 	}
+-- 
+2.52.0
+

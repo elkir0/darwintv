@@ -1,0 +1,69 @@
+From 0373773672751bb74b71e53fddde7a3dedb5dfe7 Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Mon, 14 Dec 2026 00:04:47 -0400
+Subject: [PATCH] iokit: DtvXHCI waits for a transfer on the clock, not on a
+ timer (L35)
+
+The waits of the xHCI driver poll: a transfer is asked for, then the
+ring is drained every ten microseconds, twenty times, then every
+hundred.  Each step was IODelay(), and on this kernel IODelay() blocks:
+ml_delay_should_spin() answers no while cpu_idle_latency is 0
+(osfmk/arm64/machine_routines.c; osfmk/arm64/cpu.c clears it and nothing
+of ours sets it), so the thread waits for a timer interrupt and is
+changed in twice for a delay of ten microseconds.
+
+iokit/Kernel/arm/DtvXHCI.cpp: a delay under a millisecond spins on
+mach_absolute_time() until its deadline; a millisecond and more still
+sleeps, as before.  The five call sites of the delay are bounded waits
+(a poll step, a transfer, power, recovery, TEST UNIT READY): none polls
+forever.
+
+Measured under QEMU 11.1.0 (hvf, GICv3, qemu-xhci with usb-storage, 4
+CPUs), the root of tvOS on the USB disk, timer interrupts on CPU 0 in
+the first thirty seconds after launchd: 48,999, 43,180, 38,283 and
+36,902 with IODelay(); 2,828, 2,733, 1,891 and 1,576 with the loop, the
+2,711 of the root in RAM.  The time of the boot did not move beyond the
+spread of the boots (HeadBoard launched 67 to 82 s after launchd before,
+75 s after): what is left is in the reads themselves (0111).
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ iokit/Kernel/arm/DtvXHCI.cpp | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/DtvXHCI.cpp b/iokit/Kernel/arm/DtvXHCI.cpp
+index e3daf2e..25e50da 100644
+--- a/iokit/Kernel/arm/DtvXHCI.cpp
++++ b/iokit/Kernel/arm/DtvXHCI.cpp
+@@ -296,14 +296,27 @@ static void dtv_xhci_kern_dma_from_device(void *ctx __unused, const void *va __u
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
++/*
++ * A delay under a millisecond spins on the clock.  IODelay() would block the thread on a timer:
++ * cpu_idle_latency is 0 on this kernel (osfmk/arm64/cpu.c clears it, and nothing of ours sets it),
++ * so ml_delay_should_spin() answers no, and each poll of a transfer waits for a timer interrupt
++ * and two changes of context.  Measured under QEMU 11.1.0 (hvf), a boot from the USB disk: 38,001
++ * to 48,999 timer interrupts on CPU 0 in the first thirty seconds with IODelay(), 1,576 to 2,828
++ * with this loop.  The polls of the transfers are of 10 and 100 microseconds.
++ */
+ static void dtv_xhci_kern_delay_us(void *ctx __unused, uint32_t us)
+ {
++	uint64_t deadline;
++
+ 	if (us >= 1000u) {
+ 		IOSleep(us / 1000u);
+ 		us %= 1000u;
+ 	}
+ 	if (us > 0u) {
+-		IODelay(us);
++		clock_interval_to_deadline(us, kMicrosecondScale, &deadline);
++		while (mach_absolute_time() < deadline) {
++			/* The clock is read again at each turn: the comparison is the whole wait. */
++		}
+ 	}
+ }
+ 
+-- 
+2.52.0
+

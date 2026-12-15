@@ -1,0 +1,59 @@
+From 9c196a5ea7bbc2e7d951ae6891bbcca7f59dd67f Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Mon, 14 Dec 2026 09:32:19 -0400
+Subject: [PATCH] iokit: the xHCI core resets a USB2 port before it addresses a
+ device again
+
+The probe of the mass storage addresses the device of each port it looks
+at, reads it, and, when it is no mass storage, disables its slot: the
+device stays addressed.  A device takes SET_ADDRESS only in its default
+state, and only a reset of its port brings it back there; the keyboard
+attach that followed the probe on the same controller found the port
+enabled, did not reset it, and Address Device ended with a USB
+Transaction Error (completion code 4), then again at every retry.
+
+Measured on the board on 2026-12-14: a wireless transceiver (045e:0745,
+full speed) on the second controller, beside the disk on the first.  The
+probe read its device descriptor ("port 2: full-speed device 045e:0745,
+slot 1"), and the keyboard attach failed on it once a second for the
+whole boot (414 failures between +57.4 s and +424.5 s).
+
+take_port_from() resets a USB2 port at every call, enabled or not; a
+USB3 port still enables itself (X/4.3.1).  The fake controller of the
+tests keeps the addressed state of a device and refuses a second Address
+Device unless its port was reset; its new receiver has the boot keyboard
+the board showed on interface 0, and two more interfaces that stand for
+what the kernel does not read yet.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ iokit/Kernel/arm/dtv_xhci.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/dtv_xhci.c b/iokit/Kernel/arm/dtv_xhci.c
+index 4c714cd..2d844ac 100644
+--- a/iokit/Kernel/arm/dtv_xhci.c
++++ b/iokit/Kernel/arm/dtv_xhci.c
+@@ -1342,8 +1342,17 @@ static int take_port_from(struct dtv_xhci *x, uint32_t start_port, uint32_t skip
+ 	if (port > x->max_ports) {
+ 		return DTV_XHCI_ENODEVICE;
+ 	}
+-	if ((sc & DTV_XHCI_PORTSC_PED) == 0u) {
+-		/* A USB2 port: reset it, wait for PRC; a USB3 port enables itself (X/§4.3.1). */
++	if ((sc & DTV_XHCI_PORTSC_PED) == 0u ||
++	    DTV_XHCI_PORTSC_SPEED(sc) < DTV_XHCI_SPEED_SUPER) {
++		/*
++		 * A USB2 port is reset at every call, enabled or not: a device stays addressed once
++		 * a probe has addressed it, and only a reset brings it back to its default state,
++		 * where Address Device reaches it (X/§4.3.3). The probe of the mass storage
++		 * addresses a device it then rejects; without this reset, the keyboard attach that
++		 * followed it on the same controller failed on that device every second (the board,
++		 * 2026-12-14: completion code 4, USB Transaction Error).
++		 * A USB3 port enables itself (X/§4.3.1).
++		 */
+ 		op_wr(x, DTV_XHCI_PORTSC(port),
+ 		      (sc & DTV_XHCI_PORTSC_PRESERVE) | DTV_XHCI_PORTSC_PR);
+ 		rc = wait_reg(x, x->op + DTV_XHCI_PORTSC(port), DTV_XHCI_PORTSC_PRC,
+-- 
+2.52.0
+

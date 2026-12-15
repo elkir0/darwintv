@@ -1,0 +1,988 @@
+From 363e3b7df26dfc01821debdb1d23cf2e8f870519 Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Mon, 14 Dec 2026 11:34:02 -0400
+Subject: [PATCH] iokit: the xHCI core drives the boot mouse of a composite
+ device
+
+The kernel bound the boot keyboard of the transceiver of the board
+(045e:0745) and left the rest of the device alone. Its own walk of the
+configuration (the board, 2026-12-14, +57.1 s) reads a boot mouse on the
+interface 1: class 3, subclass 1, protocol 2, the interrupt IN endpoint
+0x82 of 10 bytes at bInterval 1. Nothing bound it, so no mouse reached
+the interface.
+
+When the device the keyboard attach reads holds a boot mouse beside the
+keyboard, the core drives it in the same slot.
+dtv_xhci_find_boot_mouse() finds the interface (class 3, subclass 1,
+protocol 2, alternate setting 0) and its interrupt IN endpoint, as
+dtv_xhci_find_boot_keyboard() does for the keyboard. One Configure
+Endpoint adds the two (X/4.3.5): A0 and their DCIs, 3 for the endpoint
+0x81 and 5 for the 0x82 (X/4.5.1), each on its own interrupt ring, the
+Context Entries at the last. After SET_CONFIGURATION, SET_PROTOCOL(boot)
+then SET_IDLE(0) go to the interface of the mouse: a refusal of SET_IDLE
+is ignored as it is for the keyboard, a refusal of SET_PROTOCOL leaves
+the mouse alone and the keyboard bound. The ring is polled as the
+keyboard's is, a Normal TRB of the max packet size of the endpoint by
+report, one doorbell by endpoint queued again.
+
+dtv_xhci_boot_mouse_parse() reads the boot mouse report (H/App. B.2).
+Byte 0 is the buttons (bit 0 is button 1), byte 1 X and byte 2 Y, 8-bit
+two's complement deltas; the wheel is a fourth byte, taken only when the
+length of the transfer has it. Under three bytes there is no report:
+DTV_XHCI_EINVAL. The core computes no transition: ops->mouse() hands the
+state of one report, dx, dy, wheel and the buttons down; the buttons
+held are released when the device goes or the controller stops.
+
+In the kernel, DtvXHCI gives the core dtv_xhci_kern_mouse(), which calls
+dtv_hid_mouse_event() (dtv_hid.h). DtvHIDMouse, a second
+IOHIDEventService of iokit/Kernel/arm/hid/DtvHID.cpp, generic desktop
+and mouse (0x01/0x02), external, on IOResources with its own personality
+(BCM2712), keeps the buttons of the report before and gives an event to
+each change with the API of this tree: a relative pointer event when the
+mouse moved, which carries one child button event by button changed; a
+button event alone for a button changed without a movement; a scroll
+event when the wheel turned.
+
+A device without a boot mouse is driven as it was: one endpoint, the two
+requests of the keyboard's interface, no line of the mouse.
+
+The fake controller of the tests gives a slot a second interrupt ring,
+takes one Configure Endpoint for two endpoints, and answers Reset
+Endpoint and Set TR Dequeue Pointer; its receiver has the three
+interfaces the kernel read on the board (10 bytes and bInterval 1 for
+the mouse, 32 bytes for the third). 93 checks more
+(tests/dtv_xhci_host.c: 280 in all), seen failing first, 61 of them: the
+parse, the find, the two endpoints configured before
+SET_CONFIGURATION(1), the requests to the interface 1, the reports
+through the second ring, a report under three bytes refused, the stop,
+and SET_IDLE refused by the mouse or by both interfaces.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ iokit/Kernel/arm/DtvXHCI.cpp    |  11 +-
+ iokit/Kernel/arm/dtv_xhci.c     | 308 +++++++++++++++++++++++++++++---
+ iokit/Kernel/arm/dtv_xhci.h     |  65 ++++++-
+ iokit/Kernel/arm/hid/DtvHID.cpp | 182 ++++++++++++++++++-
+ iokit/Kernel/arm/hid/dtv_hid.h  |  24 ++-
+ iokit/KernelConfigTables.cpp    |   5 +
+ 6 files changed, 552 insertions(+), 43 deletions(-)
+
+diff --git a/iokit/Kernel/arm/DtvXHCI.cpp b/iokit/Kernel/arm/DtvXHCI.cpp
+index 25e50da..2e40b9d 100644
+--- a/iokit/Kernel/arm/DtvXHCI.cpp
++++ b/iokit/Kernel/arm/DtvXHCI.cpp
+@@ -2,7 +2,8 @@
+  * Built-in xHCI host service (DtvXHCI) for the BCM2712 kernel in DarwinTV:
+  * the kernel glue that runs the controller-agnostic xHCI core of
+  * iokit/Kernel/arm/dtv_xhci.c and feeds DtvHIDKeyboard (patch 0102) through
+- * dtv_hid_keyboard_event().
++ * dtv_hid_keyboard_event(), and the boot mouse of the keyboard's device to
++ * DtvHIDMouse (patch 0115) through dtv_hid_mouse_event().
+  *
+  * Two host backends, selected by the device tree:
+  *   1. QEMU `virt` (`pci-host-ecam-generic`): maps bus 0 ECAM, finds class
+@@ -342,11 +343,17 @@ static void dtv_xhci_kern_key(void *ctx __unused, uint32_t usage_page, uint32_t
+ 	dtv_hid_keyboard_event(usage_page, usage, down);
+ }
+ 
++static void dtv_xhci_kern_mouse(void *ctx __unused, int dx, int dy, int wheel, uint32_t buttons)
++{
++	/* The thread may block, as dtv_hid_mouse_event() requires. */
++	dtv_hid_mouse_event(dx, dy, wheel, buttons);
++}
++
+ static const struct dtv_xhci_ops dtv_xhci_kern_ops = {
+     dtv_xhci_kern_rd32,	    dtv_xhci_kern_wr32,		 dtv_xhci_kern_dma_alloc,
+     dtv_xhci_kern_dma_free, dtv_xhci_kern_dma_to_device, dtv_xhci_kern_dma_from_device,
+     dtv_xhci_kern_delay_us, dtv_xhci_kern_now_us,	 dtv_xhci_kern_log,
+-    dtv_xhci_kern_key,
++    dtv_xhci_kern_key,	    dtv_xhci_kern_mouse,
+ };
+ 
+ /* --------------------------------------------------------------------------
+diff --git a/iokit/Kernel/arm/dtv_xhci.c b/iokit/Kernel/arm/dtv_xhci.c
+index fbad258..561fbfc 100644
+--- a/iokit/Kernel/arm/dtv_xhci.c
++++ b/iokit/Kernel/arm/dtv_xhci.c
+@@ -1,5 +1,6 @@
+ /*
+- * A controller-agnostic xHCI driver core for one USB HID boot keyboard, in DarwinTV.
++ * A controller-agnostic xHCI driver core for one USB HID boot keyboard, and for the boot mouse
++ * of the same device, in DarwinTV.
+  *
+  * See dtv_xhci.h for the ops contract, the register map and the sources (X/ is the xHCI
+  * specification 1.2, U/ USB 2.0, H/ HID 1.11, T/ the HID Usage Tables).
+@@ -26,6 +27,8 @@
+ 
+ #define DTV_XHCI_TRB_BYTES 16u
+ #define DTV_XHCI_ALL_ONES 0xffffffffu
++#define DTV_XHCI_REQUEUE_KBD 1u	  /* drain(): the keyboard's TRB is queued again, to be rung */
++#define DTV_XHCI_REQUEUE_MOUSE 2u /* drain(): the mouse's TRB is queued again, to be rung */
+ /* clang-format on */
+ 
+ /* ---- Registers ------------------------------------------------------------------------- */
+@@ -377,6 +380,78 @@ int dtv_xhci_find_boot_keyboard(const uint8_t *cfg, size_t len, struct dtv_xhci_
+ 	return DTV_XHCI_ENOTSUP;
+ }
+ 
++int dtv_xhci_find_boot_mouse(const uint8_t *cfg, size_t len, struct dtv_xhci_mouse_desc *out)
++{
++	struct dtv_xhci_mouse_desc found;
++	size_t pos = 0;
++	bool in_mouse = false;
++
++	if (cfg == NULL || out == NULL || len < 9u || cfg[0] < 9u || cfg[1] != DTV_USB_DT_CONFIG) {
++		return DTV_XHCI_ENOTSUP;
++	}
++	memset(&found, 0, sizeof(found));
++	found.config_value = cfg[5];
++	while (len - pos >= 2u) {
++		uint8_t blen = cfg[pos];
++		uint8_t type = cfg[pos + 1u];
++
++		if (blen < 2u || blen > len - pos) {
++			break; /* malformed or cut: stop, never loop */
++		}
++		if (type == DTV_USB_DT_INTERFACE && blen >= 9u) {
++			/* U/§9.6.5: bInterfaceNumber 2, bAlternateSetting 3, class 5, subclass 6,
++			 * protocol 7; H/§4.2, H/§4.3: a boot interface of the mouse protocol. */
++			in_mouse = cfg[pos + 3u] == 0u && cfg[pos + 5u] == DTV_HID_CLASS &&
++				   cfg[pos + 6u] == DTV_HID_SUBCLASS_BOOT &&
++				   cfg[pos + 7u] == DTV_HID_PROTOCOL_MOUSE;
++			found.interface = cfg[pos + 2u];
++			found.alt_setting = cfg[pos + 3u];
++		} else if (type == DTV_USB_DT_ENDPOINT && blen >= 7u && in_mouse) {
++			/* U/§9.6.6: its interrupt IN endpoint, of a packet size a report buffer
++			 * holds. */
++			uint8_t addr = cfg[pos + 2u];
++			uint8_t attr = cfg[pos + 3u];
++			uint16_t wmax = (uint16_t)(cfg[pos + 4u] | ((uint16_t)cfg[pos + 5u] << 8));
++
++			if ((addr & 0x80u) != 0u && (addr & 0x0fu) != 0u &&
++			    (attr & 0x03u) == 0x03u && (wmax & 0x7ffu) != 0u &&
++			    (wmax & 0x7ffu) <= DTV_XHCI_MOUSE_BUF) {
++				found.ep_addr = addr;
++				found.max_packet = (uint16_t)(wmax & 0x7ffu);
++				found.mult = (uint8_t)((wmax >> 11) & 0x3u);
++				found.interval = cfg[pos + 6u];
++				*out = found;
++				return DTV_XHCI_OK;
++			}
++		}
++		pos += blen;
++	}
++	return DTV_XHCI_ENOTSUP;
++}
++
++/* An 8-bit two's complement delta, as it counts. */
++static int delta8(uint8_t v)
++{
++	return v < 0x80u ? (int)v : (int)v - 256;
++}
++
++int dtv_xhci_boot_mouse_parse(const uint8_t *report, uint32_t len, int *dx, int *dy, int *wheel,
++			      uint32_t *buttons)
++{
++	if (report == NULL || dx == NULL || dy == NULL || wheel == NULL || buttons == NULL ||
++	    len < DTV_XHCI_MOUSE_REPORT_LEN) {
++		return DTV_XHCI_EINVAL; /* no report under three bytes */
++	}
++	/* H/App. B.2: byte 0 the buttons, bit 0 button 1, bit 1 button 2, bit 2 button 3; byte 1
++	 * X and byte 2 Y, each the steps since the report before.  The fourth byte, when the
++	 * transfer has it, is the wheel, the same way; nothing past it is read. */
++	*buttons = (uint32_t)(report[0] & 0x07u);
++	*dx = delta8(report[1]);
++	*dy = delta8(report[2]);
++	*wheel = len > DTV_XHCI_MOUSE_REPORT_LEN ? delta8(report[DTV_XHCI_MOUSE_WHEEL_BYTE]) : 0;
++	return DTV_XHCI_OK;
++}
++
+ int dtv_xhci_find_msd(const uint8_t *cfg, size_t len, struct dtv_xhci_msd_desc *out)
+ {
+ 	struct dtv_xhci_msd_desc found;
+@@ -680,7 +755,7 @@ static void queue_report(struct dtv_xhci *x)
+ }
+ 
+ static void on_report(struct dtv_xhci *x, uint64_t trb, uint32_t cc, uint32_t residual,
+-		      bool *requeued)
++		      uint32_t *requeued)
+ {
+ 	uint64_t off;
+ 	uint32_t index;
+@@ -716,13 +791,96 @@ static void on_report(struct dtv_xhci *x, uint64_t trb, uint32_t cc, uint32_t re
+ 		x->reports_seen++;
+ 	}
+ 	queue_report(x);
+-	*requeued = true;
++	*requeued |= DTV_XHCI_REQUEUE_KBD;
++}
++
++/* Queue one Normal TRB for a boot mouse report; ring index i owns buffer i. */
++static void queue_mouse_report(struct dtv_xhci *x)
++{
++	uint64_t buf = x->mouse_reports.bus + (uint64_t)DTV_XHCI_MOUSE_BUF * x->mouse_intr.enq;
++
++	/* The transfer takes the endpoint's max packet size: one report ends it, short of that
++	 * size as a boot report is. */
++	(void)ring_push(x, &x->mouse_intr, lo32(buf), hi32(buf), x->mouse.max_packet,
++			DTV_XHCI_TRB_TYPE(DTV_XHCI_TRB_NORMAL) | DTV_XHCI_TRB_IOC);
++}
++
++static void on_mouse_report(struct dtv_xhci *x, uint64_t trb, uint32_t cc, uint32_t residual,
++			    uint32_t *requeued)
++{
++	uint64_t off;
++	uint32_t index;
++	uint32_t len = x->mouse.max_packet;
++
++	if (trb < x->mouse_intr.mem.bus) {
++		return;
++	}
++	off = trb - x->mouse_intr.mem.bus;
++	if (off % DTV_XHCI_TRB_BYTES != 0u ||
++	    off / DTV_XHCI_TRB_BYTES >= x->mouse_intr.ntrbs - 1u) {
++		return;
++	}
++	index = (uint32_t)(off / DTV_XHCI_TRB_BYTES);
++	if (cc != DTV_XHCI_CC_SUCCESS && cc != DTV_XHCI_CC_SHORT_PACKET) {
++		/* X/§4.10.2: these leave the endpoint Halted; nothing more comes from it.  The
++		 * keyboard, on the other endpoint, goes on. */
++		x->xfer_errors++;
++		if (!x->mouse_halted &&
++		    (cc == DTV_XHCI_CC_BABBLE || cc == DTV_XHCI_CC_TRANSACTION ||
++		     cc == DTV_XHCI_CC_TRB || cc == DTV_XHCI_CC_STALL)) {
++			x->mouse_halted = true;
++			x->ops->log(x->ctx, "dtv xhci: mouse endpoint halted, completion code %u\n",
++				    cc);
++		}
++		return;
++	}
++	if (residual <= len) {
++		uint32_t got = len - residual;
++		const uint8_t *buf =
++		    (const uint8_t *)x->mouse_reports.va + (size_t)DTV_XHCI_MOUSE_BUF * index;
++		int dx = 0;
++		int dy = 0;
++		int wheel = 0;
++		uint32_t buttons = 0;
++		bool taken = got != 0u;
++
++		if (taken) {
++			from_device(x, buf, got);
++			taken = dtv_xhci_boot_mouse_parse(buf, got, &dx, &dy, &wheel, &buttons) ==
++				DTV_XHCI_OK;
++		}
++		if (taken) {
++			x->mouse_buttons = buttons;
++			x->ops->mouse(x->ctx, dx, dy, wheel, buttons);
++		} else if (x->mouse_short++ == 0u) {
++			/* Said once: a boot mouse report is three bytes at least (H/App. B.2). */
++			x->ops->log(x->ctx, "dtv xhci: mouse report of %u bytes, refused\n", got);
++		}
++	}
++	queue_mouse_report(x);
++	*requeued |= DTV_XHCI_REQUEUE_MOUSE;
++}
++
++/*
++ * The mouse's device is gone, or the controller stops: the buttons its last report held are
++ * released, by a report that holds none.
++ */
++static void release_mouse(struct dtv_xhci *x)
++{
++	if (x->mouse_present) {
++		x->mouse_present = false;
++		if (x->mouse_buttons != 0u) {
++			x->mouse_buttons = 0;
++			x->ops->mouse(x->ctx, 0, 0, 0, 0);
++		}
++	}
+ }
+ 
+ static void keyboard_gone(struct dtv_xhci *x)
+ {
+ 	uint32_t slot = x->slot;
+ 
++	release_mouse(x);
+ 	release_keys(x);
+ 	x->keyboard_present = false;
+ 	x->slot = 0;
+@@ -837,7 +995,7 @@ static void on_port(struct dtv_xhci *x, uint32_t port)
+ 	}
+ }
+ 
+-static void handle_event(struct dtv_xhci *x, const uint32_t ev[4], bool *requeued)
++static void handle_event(struct dtv_xhci *x, const uint32_t ev[4], uint32_t *requeued)
+ {
+ 	uint64_t ptr = (uint64_t)ev[0] | ((uint64_t)ev[1] << 32);
+ 	uint32_t cc = DTV_XHCI_EVT_CC(ev[2]);
+@@ -856,6 +1014,9 @@ static void handle_event(struct dtv_xhci *x, const uint32_t ev[4], bool *requeue
+ 			on_control(x, ptr, cc, DTV_XHCI_EVT_LEN(ev[2]));
+ 		} else if (x->keyboard_present && slot == x->slot && ep == x->kbd_dci) {
+ 			on_report(x, ptr, cc, DTV_XHCI_EVT_LEN(ev[2]), requeued);
++		} else if (x->keyboard_present && x->mouse_present && slot == x->slot &&
++			   ep == x->mouse_dci) {
++			on_mouse_report(x, ptr, cc, DTV_XHCI_EVT_LEN(ev[2]), requeued);
+ 		} else if (x->msd_present && slot == x->msd_slot && x->bulk_pending &&
+ 			   ep == x->bulk_dci) {
+ 			on_bulk(x, ptr, cc, DTV_XHCI_EVT_LEN(ev[2]));
+@@ -893,12 +1054,13 @@ static bool event_take(struct dtv_xhci *x, uint32_t ev[4])
+ 
+ /*
+  * Handle at most one ring of events, then tell the controller how far software went: ERDP,
+- * with EHB written 1 to clear it (X/§5.5.2.3.3).  Report TRBs queued again get one doorbell.
++ * with EHB written 1 to clear it (X/§5.5.2.3.3).  Report TRBs queued again get their endpoint's
++ * doorbell.
+  */
+ static int drain(struct dtv_xhci *x)
+ {
+ 	uint32_t ev[4];
+-	bool requeued = false;
++	uint32_t requeued = 0;
+ 	int n = 0;
+ 
+ 	while (n < (int)DTV_XHCI_EVENT_TRBS && event_take(x, ev)) {
+@@ -911,9 +1073,12 @@ static int drain(struct dtv_xhci *x)
+ 		ir_wr(x, DTV_XHCI_ERDP_LO, lo32(erdp) | DTV_XHCI_ERDP_EHB);
+ 		ir_wr(x, DTV_XHCI_ERDP_HI, hi32(erdp));
+ 	}
+-	if (requeued && x->keyboard_present) {
++	if ((requeued & DTV_XHCI_REQUEUE_KBD) != 0u && x->keyboard_present) {
+ 		doorbell(x, x->slot, x->kbd_dci);
+ 	}
++	if ((requeued & DTV_XHCI_REQUEUE_MOUSE) != 0u && x->mouse_present) {
++		doorbell(x, x->slot, x->mouse_dci);
++	}
+ 	return n;
+ }
+ 
+@@ -1101,8 +1266,10 @@ static void free_all(struct dtv_xhci *x)
+ 	dma_put(x, &x->bulk_in.mem);
+ 	dma_put(x, &x->msd_ep0.mem);
+ 	dma_put(x, &x->msd_out_ctx);
++	dma_put(x, &x->mouse_reports);
+ 	dma_put(x, &x->reports);
+ 	dma_put(x, &x->ctrl);
++	dma_put(x, &x->mouse_intr.mem);
+ 	dma_put(x, &x->intr.mem);
+ 	dma_put(x, &x->ep0.mem);
+ 	dma_put(x, &x->out_ctx);
+@@ -1161,6 +1328,11 @@ static int alloc_all(struct dtv_xhci *x)
+ 		rc = dma_get(x, &x->intr.mem, size, natural_align(size));
+ 		x->intr.ntrbs = DTV_XHCI_INT_TRBS;
+ 	}
++	if (rc == DTV_XHCI_OK) {
++		size = (size_t)DTV_XHCI_TRB_BYTES * DTV_XHCI_INT_TRBS;
++		rc = dma_get(x, &x->mouse_intr.mem, size, natural_align(size));
++		x->mouse_intr.ntrbs = DTV_XHCI_INT_TRBS;
++	}
+ 	if (rc == DTV_XHCI_OK) {
+ 		rc = dma_get(x, &x->ctrl, DTV_XHCI_CTRL_BUF, natural_align(DTV_XHCI_CTRL_BUF));
+ 	}
+@@ -1168,6 +1340,10 @@ static int alloc_all(struct dtv_xhci *x)
+ 		size = (size_t)DTV_XHCI_REPORT_LEN * DTV_XHCI_INT_TRBS;
+ 		rc = dma_get(x, &x->reports, size, natural_align(size));
+ 	}
++	if (rc == DTV_XHCI_OK) {
++		size = (size_t)DTV_XHCI_MOUSE_BUF * DTV_XHCI_INT_TRBS;
++		rc = dma_get(x, &x->mouse_reports, size, natural_align(size));
++	}
+ 	return rc;
+ }
+ 
+@@ -1254,7 +1430,7 @@ int dtv_xhci_start(struct dtv_xhci *x, const struct dtv_xhci_ops *ops, void *ctx
+ 	if (x == NULL || ops == NULL || ops->rd32 == NULL || ops->wr32 == NULL ||
+ 	    ops->dma_alloc == NULL || ops->dma_free == NULL || ops->dma_to_device == NULL ||
+ 	    ops->dma_from_device == NULL || ops->delay_us == NULL || ops->now_us == NULL ||
+-	    ops->log == NULL || ops->key == NULL) {
++	    ops->log == NULL || ops->key == NULL || ops->mouse == NULL) {
+ 		return DTV_XHCI_ENODEV;
+ 	}
+ 	memset(x, 0, sizeof(*x));
+@@ -1349,6 +1525,7 @@ void dtv_xhci_stop(struct dtv_xhci *x)
+ 	if (x == NULL || !x->started) {
+ 		return;
+ 	}
++	release_mouse(x);
+ 	if (x->keyboard_present) {
+ 		release_keys(x);
+ 		x->keyboard_present = false;
+@@ -1571,26 +1748,52 @@ static int read_config_raw(struct dtv_xhci *x, uint32_t slot, struct dtv_xhci_ri
+ 	return DTV_XHCI_OK;
+ }
+ 
+-/* Configure Endpoint (X/§4.3.5, X/§4.6.6): A0 and the interrupt IN endpoint's DCI. */
++/*
++ * One interrupt IN endpoint context of the input context (X/§6.2.3), on a ring freshly reset:
++ * Interval, CErr 3, the max packet size and the burst of the descriptor, the dequeue pointer,
++ * the average TRB length and the Max ESIT Payload.
++ */
++static void fill_int_in_ep(struct dtv_xhci *x, uint32_t dci, struct dtv_xhci_ring *ring,
++			   uint16_t max_packet, uint8_t mult, uint8_t interval, uint32_t trb_len)
++{
++	uint32_t burst = x->speed == DTV_XHCI_SPEED_HIGH ? mult : 0u;
++	uint32_t *e = in_ep(x, dci);
++
++	ring_reset(x, ring);
++	e[0] = DTV_XHCI_EP_INTERVAL(dtv_xhci_ep_interval(x->speed, interval));
++	e[1] = DTV_XHCI_EP_CERR(3u) | DTV_XHCI_EP_TYPE(DTV_XHCI_EP_TYPE_INT_IN) |
++	       DTV_XHCI_EP_MAX_BURST(burst) | DTV_XHCI_EP_MPS(max_packet);
++	e[2] = lo32(ring->mem.bus) | DTV_XHCI_EP_DCS;
++	e[3] = hi32(ring->mem.bus);
++	e[4] =
++	    DTV_XHCI_EP_AVG_TRB(trb_len) | DTV_XHCI_EP_ESIT_LO((uint32_t)max_packet * (burst + 1u));
++}
++
++/*
++ * Configure Endpoint (X/§4.3.5, X/§4.6.6): A0, the interrupt IN endpoint's DCI, and that of the
++ * boot mouse when the device holds one; Context Entries is the last of them.
++ */
+ static int configure_kbd_endpoint(struct dtv_xhci *x)
+ {
+ 	uint32_t *icc = ctx_at(x, &x->in_ctx, 0);
+ 	uint32_t dci = 2u * (x->kbd.ep_addr & 0x0fu) + 1u; /* X/§4.5.1: IN endpoint n is 2n+1 */
+-	uint32_t burst = x->speed == DTV_XHCI_SPEED_HIGH ? x->kbd.mult : 0u;
+-	uint32_t esit = (uint32_t)x->kbd.max_packet * (burst + 1u);
+-	uint32_t *e;
++	uint32_t add = (1u << 0) | (1u << dci);
++	uint32_t entries = dci;
+ 
+-	ring_reset(x, &x->intr);
++	if (x->mouse_present) {
++		x->mouse_dci = 2u * (x->mouse.ep_addr & 0x0fu) + 1u;
++		add |= 1u << x->mouse_dci;
++		entries = x->mouse_dci > dci ? x->mouse_dci : dci;
++	}
+ 	memset(x->in_ctx.va, 0, x->in_ctx.size);
+-	icc[DTV_XHCI_ICC_ADD] = (1u << 0) | (1u << dci);
+-	fill_slot_for(in_slot(x), x->speed, x->port, dci);
+-	e = in_ep(x, dci);
+-	e[0] = DTV_XHCI_EP_INTERVAL(dtv_xhci_ep_interval(x->speed, x->kbd.interval));
+-	e[1] = DTV_XHCI_EP_CERR(3u) | DTV_XHCI_EP_TYPE(DTV_XHCI_EP_TYPE_INT_IN) |
+-	       DTV_XHCI_EP_MAX_BURST(burst) | DTV_XHCI_EP_MPS(x->kbd.max_packet);
+-	e[2] = lo32(x->intr.mem.bus) | DTV_XHCI_EP_DCS;
+-	e[3] = hi32(x->intr.mem.bus);
+-	e[4] = DTV_XHCI_EP_AVG_TRB(DTV_XHCI_REPORT_LEN) | DTV_XHCI_EP_ESIT_LO(esit);
++	icc[DTV_XHCI_ICC_ADD] = add;
++	fill_slot_for(in_slot(x), x->speed, x->port, entries);
++	fill_int_in_ep(x, dci, &x->intr, x->kbd.max_packet, x->kbd.mult, x->kbd.interval,
++		       DTV_XHCI_REPORT_LEN);
++	if (x->mouse_present) {
++		fill_int_in_ep(x, x->mouse_dci, &x->mouse_intr, x->mouse.max_packet, x->mouse.mult,
++			       x->mouse.interval, x->mouse.max_packet);
++	}
+ 	to_device(x, x->in_ctx.va, x->in_ctx.size);
+ 	x->kbd_dci = dci;
+ 	return command(x, x->in_ctx.bus,
+@@ -1786,9 +1989,26 @@ int dtv_xhci_attach_keyboard(struct dtv_xhci *x)
+ 				    "endpoint 0x%02x, %u bytes, bInterval %u\n",
+ 				    x->kbd.config_value, x->kbd.interface, x->kbd.ep_addr,
+ 				    x->kbd.max_packet, x->kbd.interval);
++				/*
++				 * The boot mouse of the same device (H/§4.3), when it holds one and
++				 * its endpoint is not the keyboard's: one DCI, one ring.
++				 */
++				x->mouse_present = false;
++				if (dtv_xhci_find_boot_mouse((const uint8_t *)x->ctrl.va, cfg_got,
++							     &x->mouse) == DTV_XHCI_OK &&
++				    (x->mouse.ep_addr & 0x0fu) != (x->kbd.ep_addr & 0x0fu)) {
++					x->mouse_present = true;
++					x->ops->log(x->ctx,
++						    "dtv xhci: boot mouse: configuration %u, "
++						    "interface %u, endpoint 0x%02x, %u bytes, "
++						    "bInterval %u\n",
++						    x->mouse.config_value, x->mouse.interface,
++						    x->mouse.ep_addr, x->mouse.max_packet,
++						    x->mouse.interval);
++				}
+ 			}
+ 		}
+-		/* X/§4.3.5: the endpoint is configured in the controller before SET_CONFIGURATION.
++		/* X/§4.3.5: the endpoints are configured in the controller before SET_CONFIGURATION.
+ 		 */
+ 		if (rc == DTV_XHCI_OK) {
+ 			rc = configure_kbd_endpoint(x);
+@@ -1811,9 +2031,40 @@ int dtv_xhci_attach_keyboard(struct dtv_xhci *x)
+ 				rc = DTV_XHCI_OK;
+ 			}
+ 		}
++		if (rc == DTV_XHCI_OK && x->mouse_present) {
++			/*
++			 * H/§7.2.6: the boot protocol, asked of the mouse's interface.  A mouse
++			 * that refuses it is left alone; the keyboard stays.
++			 */
++			int mrc = control_on(x, slot, &x->ep0, 0x21u, DTV_HID_REQ_SET_PROTOCOL,
++					     DTV_HID_PROTOCOL_BOOT, x->mouse.interface, 0, NULL);
++
++			if (mrc == DTV_XHCI_ENODEVICE) {
++				rc = mrc;
++			} else if (mrc != DTV_XHCI_OK) {
++				x->mouse_present = false;
++				x->ops->log(x->ctx,
++					    "dtv xhci: boot mouse: SET_PROTOCOL refused (%d), the "
++					    "mouse is left alone\n",
++					    mrc);
++			}
++		}
++		if (rc == DTV_XHCI_OK && x->mouse_present) {
++			/* H/§7.2.4: as optional as it is for a keyboard; a refusal changes nothing.
++			 */
++			int mrc = control_on(x, slot, &x->ep0, 0x21u, DTV_HID_REQ_SET_IDLE, 0,
++					     x->mouse.interface, 0, NULL);
++
++			if (mrc != DTV_XHCI_OK && mrc != DTV_XHCI_ENODEVICE) {
++				x->ops->log(x->ctx, "dtv xhci: SET_IDLE refused, ignored\n");
++				mrc = DTV_XHCI_OK;
++			}
++			rc = mrc;
++		}
+ 		x->attach_port = 0;
+ 		x->attach_lost = false;
+ 		if (rc != DTV_XHCI_OK) {
++			x->mouse_present = false;
+ 			release_slot(x, slot, rc);
+ 			x->slot = 0;
+ 			if (rc == DTV_XHCI_ENOTSUP) {
+@@ -1831,6 +2082,17 @@ int dtv_xhci_attach_keyboard(struct dtv_xhci *x)
+ 		doorbell(x, x->slot, x->kbd_dci);
+ 		x->ops->log(x->ctx, "dtv xhci: keyboard configured, slot %u, endpoint %u\n",
+ 			    x->slot, x->kbd_dci);
++		if (x->mouse_present) {
++			x->mouse_halted = false;
++			x->mouse_buttons = 0;
++			x->mouse_short = 0;
++			for (i = 0; i < DTV_XHCI_INT_QUEUED; i++) {
++				queue_mouse_report(x);
++			}
++			doorbell(x, x->slot, x->mouse_dci);
++			x->ops->log(x->ctx, "dtv xhci: mouse configured, slot %u, endpoint %u\n",
++				    x->slot, x->mouse_dci);
++		}
+ 		return DTV_XHCI_OK;
+ 	}
+ 	return saw_notsup ? DTV_XHCI_ENOTSUP : DTV_XHCI_ENODEVICE;
+diff --git a/iokit/Kernel/arm/dtv_xhci.h b/iokit/Kernel/arm/dtv_xhci.h
+index 2e83988..90ff715 100644
+--- a/iokit/Kernel/arm/dtv_xhci.h
++++ b/iokit/Kernel/arm/dtv_xhci.h
+@@ -3,11 +3,14 @@
+  *
+  * The core resets and starts an xHCI controller, finds a boot keyboard on a root port,
+  * enumerates and configures it, and turns its 8-byte boot reports into key down and key up
+- * events.  It knows nothing of the bus the controller sits on: every register access, DMA
+- * allocation, cache operation, delay, timestamp, log line and key event goes through
+- * struct dtv_xhci_ops, given by the caller, so the same file is built in the kernel and on the
+- * host against a fake controller (tests/dtv_xhci_host.c).  It allocates nothing of its own, has
+- * no floating point, no recursion and no VLA, and keeps its state in a struct the caller owns.
++ * events.  When the same device holds a boot mouse (a composite device, as the transceiver of
++ * the board), it drives that interface's interrupt endpoint in the same slot and hands each
++ * boot mouse report to ops->mouse().  It knows nothing of the bus the controller sits on: every
++ * register access, DMA allocation, cache operation, delay, timestamp, log line, key event and
++ * mouse report goes through struct dtv_xhci_ops, given by the caller, so the same file is built
++ * in the kernel and on the host against a fake controller (tests/dtv_xhci_host.c).  It
++ * allocates nothing of its own, has no floating point, no recursion and no VLA, and keeps its
++ * state in a struct the caller owns.
+  *
+  * Sources, cited by section below:
+  *   X/   eXtensible Host Controller Interface for Universal Serial Bus (xHCI), Requirements
+@@ -40,6 +43,7 @@ extern "C" {
+ #define DTV_XHCI_ENODEVICE (-6)	 /* no device on any root port */
+ #define DTV_XHCI_ENOMEM (-12)	 /* a DMA allocation failed, or is out of the controller's reach */
+ #define DTV_XHCI_ENODEV (-19)	 /* no controller, or one this core cannot drive */
++#define DTV_XHCI_EINVAL (-22)	 /* a boot mouse report under three bytes, or a NULL pointer */
+ #define DTV_XHCI_ESTALL (-32)	 /* endpoint halted / stalled (EPIPE) */
+ #define DTV_XHCI_ENOTSUP (-45)	 /* the device is not of the requested class */
+ #define DTV_XHCI_ETIMEDOUT (-60) /* the controller or the device did not answer in time */
+@@ -235,6 +239,7 @@ extern "C" {
+ #define DTV_HID_CLASS 3u		  /* H/§4.1 */
+ #define DTV_HID_SUBCLASS_BOOT 1u	  /* H/§4.2 */
+ #define DTV_HID_PROTOCOL_KEYBOARD 1u	  /* H/§4.3 */
++#define DTV_HID_PROTOCOL_MOUSE 2u	  /* H/§4.3 */
+ #define DTV_HID_PAGE_KEYBOARD 0x07u	  /* T/§10 */
+ #define DTV_HID_USAGE_ROLLOVER 0x01u	  /* T/§10: ErrorRollOver */
+ #define DTV_HID_USAGE_LEFT_CONTROL 0xe0u  /* T/§10; modifier bit i is 0xE0 + i (H/App. B.1) */
+@@ -243,11 +248,14 @@ extern "C" {
+ #define DTV_XHCI_CMD_TRBS 32u	  /* command ring, its Link TRB included */
+ #define DTV_XHCI_EVENT_TRBS 64u	  /* the one event ring segment */
+ #define DTV_XHCI_EP0_TRBS 16u	  /* the default control endpoint's ring */
+-#define DTV_XHCI_INT_TRBS 16u	  /* the keyboard's interrupt IN ring */
++#define DTV_XHCI_INT_TRBS 16u	  /* each interrupt IN ring: the keyboard's and the mouse's */
+ #define DTV_XHCI_BULK_TRBS 64u	  /* each bulk endpoint's ring, Link TRB included */
+ #define DTV_XHCI_BULK_MAX_TRBS 8u /* max Normal TRBs chained in one bulk TD (up to 256 KiB) */
+ #define DTV_XHCI_INT_QUEUED 8u	  /* Normal TRBs kept queued on the interrupt ring */
+ #define DTV_XHCI_REPORT_LEN 8u	  /* a boot keyboard report (H/App. B.1) */
++#define DTV_XHCI_MOUSE_REPORT_LEN 3u /* a boot mouse report: buttons, X, Y (H/App. B.2) */
++#define DTV_XHCI_MOUSE_WHEEL_BYTE 3u  /* the fourth byte, when the transfer has it: the wheel */
++#define DTV_XHCI_MOUSE_BUF 64u	 /* by report buffer: the most a mouse's endpoint may declare */
+ #define DTV_XHCI_CTRL_BUF 512u	  /* the data stage of control transfers */
+ /* clang-format on */
+ 
+@@ -271,6 +279,9 @@ struct dtv_xhci_ops {
+ 	uint64_t (*now_us)(void *ctx);
+ 	void (*log)(void *ctx, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+ 	void (*key)(void *ctx, uint32_t usage_page, uint32_t usage, int down);
++	/* The state of one boot mouse report (H/App. B.2): the steps since the previous report,
++	 * the wheel's the same way; no transition is computed here. */
++	void (*mouse)(void *ctx, int dx, int dy, int wheel, uint32_t buttons);
+ };
+ 
+ /* One DMA allocation: its CPU address, its bus address and its size. */
+@@ -299,6 +310,17 @@ struct dtv_xhci_kbd_desc {
+ 	uint8_t interval;     /* bInterval */
+ };
+ 
++/* What a configuration descriptor says of a boot mouse's interface. */
++struct dtv_xhci_mouse_desc {
++	uint8_t config_value; /* bConfigurationValue */
++	uint8_t interface;    /* bInterfaceNumber */
++	uint8_t alt_setting;  /* bAlternateSetting */
++	uint8_t ep_addr;      /* bEndpointAddress of the interrupt IN endpoint */
++	uint16_t max_packet;  /* wMaxPacketSize 10:0 */
++	uint8_t mult;	      /* wMaxPacketSize 12:11: added transactions per microframe (HS) */
++	uint8_t interval;     /* bInterval */
++};
++
+ /* What a configuration descriptor says of one interface and of one of its endpoints
+  * (U/§9.6.5, U/§9.6.6), for dtv_xhci_walk_config() to say what a device holds. */
+ struct dtv_xhci_iface_desc {
+@@ -365,8 +387,10 @@ struct dtv_xhci {
+ 	struct dtv_xhci_dma out_ctx;
+ 	struct dtv_xhci_dma ctrl;
+ 	struct dtv_xhci_dma reports;
++	struct dtv_xhci_dma mouse_reports;
+ 	struct dtv_xhci_ring ep0;
+ 	struct dtv_xhci_ring intr;
++	struct dtv_xhci_ring mouse_intr;
+ 
+ 	/* The one command in flight. */
+ 	bool cmd_pending;
+@@ -402,6 +426,14 @@ struct dtv_xhci {
+ 	struct dtv_xhci_kbd_desc kbd;
+ 	uint8_t report[DTV_XHCI_REPORT_LEN]; /* the last report taken */
+ 
++	/* The boot mouse of the keyboard's device, when it holds one: the same slot. */
++	bool mouse_present;
++	bool mouse_halted;
++	uint32_t mouse_dci;
++	uint32_t mouse_buttons; /* of the last report: released when the device goes */
++	uint32_t mouse_short;   /* reports under three bytes, refused */
++	struct dtv_xhci_mouse_desc mouse;
++
+ 	/* The Mass Storage (BOT/SCSI) device, allocated lazily on first attach_msd. */
+ 	bool msd_present;
+ 	uint32_t msd_slot;
+@@ -453,8 +485,9 @@ int dtv_xhci_noop(struct dtv_xhci *x);
+ 
+ /*
+  * Take the first connected root port (skipping any port already bound to MSD), enumerate its
+- * device and, when it is a boot keyboard, configure it and queue its interrupt transfers.
+- * Blocking, every wait bounded.
++ * device and, when it is a boot keyboard, configure it and queue its interrupt transfers; when
++ * the device also holds a boot mouse, configure its interrupt IN endpoint in the same slot, ask
++ * the boot protocol of its interface and queue its transfers too.  Blocking, every wait bounded.
+  */
+ int dtv_xhci_attach_keyboard(struct dtv_xhci *x);
+ 
+@@ -509,6 +542,22 @@ void dtv_xhci_stop(struct dtv_xhci *x);
+  */
+ int dtv_xhci_find_boot_keyboard(const uint8_t *cfg, size_t len, struct dtv_xhci_kbd_desc *out);
+ 
++/*
++ * Find, in a configuration descriptor and what follows it, an interface of class 3, subclass 1,
++ * protocol 2 at alternate setting 0, and its interrupt IN endpoint of a packet size of 1 to
++ * DTV_XHCI_MOUSE_BUF bytes.  DTV_XHCI_OK or DTV_XHCI_ENOTSUP.
++ */
++int dtv_xhci_find_boot_mouse(const uint8_t *cfg, size_t len, struct dtv_xhci_mouse_desc *out);
++
++/*
++ * Read a boot mouse report (H/App. B.2): byte 0 the buttons (bit 0 is button 1), byte 1 X and
++ * byte 2 Y, each an 8-bit two's complement delta; the wheel is byte DTV_XHCI_MOUSE_WHEEL_BYTE,
++ * taken only when len says the transfer has it.  DTV_XHCI_OK, or DTV_XHCI_EINVAL under
++ * DTV_XHCI_MOUSE_REPORT_LEN bytes: nothing is written then.
++ */
++int dtv_xhci_boot_mouse_parse(const uint8_t *report, uint32_t len, int *dx, int *dy, int *wheel,
++			      uint32_t *buttons);
++
+ /*
+  * Say what a configuration holds: iface() for each interface descriptor, endpoint() for each
+  * endpoint descriptor after it; a NULL callback is skipped. Answers the number of interfaces,
+diff --git a/iokit/Kernel/arm/hid/DtvHID.cpp b/iokit/Kernel/arm/hid/DtvHID.cpp
+index 9315b3f..8ac0493 100644
+--- a/iokit/Kernel/arm/hid/DtvHID.cpp
++++ b/iokit/Kernel/arm/hid/DtvHID.cpp
+@@ -19,7 +19,10 @@
+  *    keyboard, generic desktop / keyboard (0x01/0x06), transport USB, not
+  *    built in;
+  *  - dtv_hid_keyboard_event() (dtv_hid.h), the C entry point that presses or
+- *    releases a key on it, from any thread that may block.
++ *    releases a key on it, from any thread that may block;
++ *  - DtvHIDMouse (patch 0115), the same for the boot mouse of the keyboard's
++ *    device: generic desktop / mouse (0x01/0x02), one report by call to
++ *    dtv_hid_mouse_event() (dtv_hid.h).
+  *
+  * Boot argument dtvhid_test=N (seconds; absent or 0, off): once the first
+  * client has opened DtvHIDKeyboard, wait N seconds, then press Right Arrow
+@@ -29,11 +32,13 @@
+  *
+  * Log, prefix "dtv hid: ": the user client created and the process that
+  * opened it, each open and close, the first 20 key events dispatched (then a
+- * silent counter), the start and the end of the self-test.
++ * silent counter), the first 40 mouse reports (then a silent counter), the
++ * start and the end of the self-test.
+  *
+  * Compiled for every arm64 board, as the Apple files beside it (whose user
+  * client links against the base below); only the BCM2712 table starts
+- * DtvHIDKeyboard, and elsewhere dtv_hid_keyboard_event() drops every event.
++ * DtvHIDKeyboard and DtvHIDMouse, and elsewhere dtv_hid_keyboard_event() and
++ * dtv_hid_mouse_event() drop every event.
+  *
+  * Ported from ios-sweet 0058, sweet-hid-event-services:
+  * iokit/Kernel/arm/hid/SweetHID.cpp, read at 45263be. For this tree: the
+@@ -98,6 +103,7 @@
+ #include "dtv_hid.h"
+ 
+ #define DTV_HID_KEY_LOG_MAX 20	    /* key events logged, then counted only */
++#define DTV_HID_MOUSE_LOG_MAX 40    /* mouse reports logged, then counted only */
+ #define DTV_HID_TEST_PRESSES 6	    /* dtvhid_test: presses of Right Arrow */
+ #define DTV_HID_TEST_HOLD_MS 100    /* from a press to its release */
+ #define DTV_HID_TEST_PERIOD_MS 5000 /* from a press to the next */
+@@ -672,3 +678,173 @@ extern "C" void dtv_hid_keyboard_event(uint32_t usage_page, uint32_t usage, int
+ 	keyboard->key(usage_page, usage, down != 0);
+ 	keyboard->release();
+ }
++
++/*
++ * The mouse: the boot mouse of the keyboard's device, as the xHCI core reads
++ * it (iokit/Kernel/arm/dtv_xhci.c) and hands it to dtv_hid_mouse_event().
++ * External, as the keyboard: a mouse plugged into the Apple TV.
++ *
++ * A report is a state, not a transition: the service keeps the buttons of the
++ * report before and gives an event to each button that changed since.  The
++ * events are those the tree's IOHIDEvent makes (IOHIDEvent.cpp):
++ * relativePointerEvent() for a movement, which carries one child button event
++ * by button changed; buttonEvent() alone for a button changed without
++ * movement; scrollEvent() for a turn of the wheel.
++ */
++class DtvHIDMouse : public IOHIDEventService
++{
++	OSDeclareDefaultStructors(DtvHIDMouse);
++
++      public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
++	UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE;
++	UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE;
++
++	void move(int dx, int dy, int wheel, uint32_t buttons);
++
++      protected:
++	OSString *getTransport() APPLE_KEXT_OVERRIDE;
++	OSString *getProduct() APPLE_KEXT_OVERRIDE;
++
++      private:
++	UInt32 fButtons; /* the buttons of the report before: the changes are from it */
++};
++
++OSDefineMetaClassAndStructors(DtvHIDMouse, IOHIDEventService);
++
++/*
++ * The instance dtv_hid_mouse_event() dispatches to, published and withdrawn
++ * under the keyboard's mutex; a caller retains it under the mutex before it
++ * dispatches.
++ */
++static DtvHIDMouse *dtv_hid_mouse;
++static volatile SInt32 dtv_hid_mouse_events;  /* reports handed to the service */
++static volatile SInt32 dtv_hid_mouse_dropped; /* arrived before the service */
++
++bool DtvHIDMouse::start(IOService *provider)
++{
++	if (!IOHIDEventService::start(provider)) {
++		return false;
++	}
++	setProperty(kIOHIDBuiltInKey, kOSBooleanFalse);
++	fButtons = 0;
++	registerService();
++
++	lck_mtx_lock(&dtv_hid_lock);
++	dtv_hid_mouse = this;
++	lck_mtx_unlock(&dtv_hid_lock);
++
++	IOLog("dtv hid: %s registered, %d mouse report(s) dropped before\n", getName(),
++	      dtv_hid_mouse_dropped);
++	return true;
++}
++
++void DtvHIDMouse::stop(IOService *provider)
++{
++	lck_mtx_lock(&dtv_hid_lock);
++	if (dtv_hid_mouse == this) {
++		dtv_hid_mouse = NULL;
++	}
++	lck_mtx_unlock(&dtv_hid_lock);
++	IOHIDEventService::stop(provider);
++}
++
++UInt32 DtvHIDMouse::getPrimaryUsagePage()
++{
++	return kHIDPage_GenericDesktop;
++}
++
++UInt32 DtvHIDMouse::getPrimaryUsage()
++{
++	return kHIDUsage_GD_Mouse;
++}
++
++OSString *DtvHIDMouse::getTransport()
++{
++	return OSString::withCString(kIOHIDTransportUSBValue);
++}
++
++OSString *DtvHIDMouse::getProduct()
++{
++	return OSString::withCString("DarwinTV Mouse");
++}
++
++void DtvHIDMouse::move(int dx, int dy, int wheel, uint32_t buttons)
++{
++	UInt64 now = mach_absolute_time();
++	UInt32 was = fButtons;
++	UInt32 changed = buttons ^ was;
++	IOHIDEvent *event;
++	unsigned int count;
++	SInt32 n;
++
++	fButtons = buttons;
++	IOLockLock(_clientLock);
++	count = _clients->getCount();
++	IOLockUnlock(_clientLock);
++
++	if (dx != 0 || dy != 0) {
++		/* The movement carries the buttons that changed, as children. */
++		event = IOHIDEvent::relativePointerEvent(now, dx, dy, 0, buttons, was);
++		if (!event) {
++			IOLog("dtv hid: mouse: no memory for the pointer event\n");
++		} else {
++			dispatchEvent(event);
++			event->release();
++		}
++	} else {
++		/* Nothing moves to carry them: each button that changed stands alone. */
++		for (unsigned int i = 0; i < 32 && changed != 0u; i++, changed >>= 1) {
++			if ((changed & 0x1u) == 0u) {
++				continue;
++			}
++			event = IOHIDEvent::buttonEvent(now, buttons, (UInt8)(i + 1u),
++							((buttons >> i) & 0x1u) != 0u);
++			if (!event) {
++				IOLog("dtv hid: mouse: no memory for the button event\n");
++				continue;
++			}
++			dispatchEvent(event);
++			event->release();
++		}
++	}
++	if (wheel != 0) {
++		/* The wheel turns the vertical axis of the scroll, its sign as it came. */
++		event = IOHIDEvent::scrollEvent(now, 0, wheel, 0);
++		if (!event) {
++			IOLog("dtv hid: mouse: no memory for the scroll event\n");
++		} else {
++			dispatchEvent(event);
++			event->release();
++		}
++	}
++
++	n = OSIncrementAtomic(&dtv_hid_mouse_events) + 1;
++	if (n <= DTV_HID_MOUSE_LOG_MAX) {
++		IOLog("dtv hid: mouse dx=%d dy=%d wheel=%d buttons=0x%x -> %u client(s)\n", dx, dy, wheel,
++		      buttons, count);
++	}
++}
++
++extern "C" void dtv_hid_mouse_event(int dx, int dy, int wheel, uint32_t buttons)
++{
++	DtvHIDMouse *mouse;
++
++	lck_mtx_lock(&dtv_hid_lock);
++	mouse = dtv_hid_mouse;
++	if (mouse) {
++		mouse->retain();
++	}
++	lck_mtx_unlock(&dtv_hid_lock);
++
++	if (!mouse) {
++		if (OSIncrementAtomic(&dtv_hid_mouse_dropped) == 0) {
++			IOLog("dtv hid: mouse report dropped: no mouse service yet "
++			      "(counted from now on)\n");
++		}
++		return;
++	}
++	mouse->move(dx, dy, wheel, buttons);
++	mouse->release();
++}
+diff --git a/iokit/Kernel/arm/hid/dtv_hid.h b/iokit/Kernel/arm/hid/dtv_hid.h
+index 0edfaa4..34523c2 100644
+--- a/iokit/Kernel/arm/hid/dtv_hid.h
++++ b/iokit/Kernel/arm/hid/dtv_hid.h
+@@ -1,6 +1,6 @@
+ /*
+- * dtv_hid.h: the C entry point of the keyboard of DarwinTV's HID event
+- * service (DtvHID.cpp), includable from C and C++.
++ * dtv_hid.h: the C entry points of the keyboard and the mouse of DarwinTV's HID
++ * event service (DtvHID.cpp), includable from C and C++.
+  *
+  * dtv_hid_keyboard_event() presses (down != 0) or releases (down == 0) the
+  * key `usage` of the HID usage page `usage_page` (0x07 for the keys of a
+@@ -10,11 +10,20 @@
+  * backboardd. A press and its release are two calls; a held key is repeated
+  * by the userland, not here.
+  *
+- * Call it from a thread that may block: it takes a mutex, then the work loop
+- * gate of each client's command gate. Never from interrupt context, with a
+- * spin lock held or with preemption disabled. Before the service has started
+- * (or on a board whose configuration does not start it) the event is dropped
+- * and counted.
++ * dtv_hid_mouse_event() hands one boot mouse report to the service
++ * DtvHIDMouse: `dx` and `dy` the steps since the report before (8-bit two's
++ * complement, as the device gave them), `wheel` the steps of the wheel, and
++ * `buttons` the buttons down (bit 0 button 1, bit 1 button 2, bit 2 button
++ * 3). The report is a state, not a transition: the service compares it with
++ * the one before and dispatches a relative pointer event when the mouse
++ * moved, one button event by button that changed, and a scroll event when
++ * the wheel turned.
++ *
++ * Call them from a thread that may block: they take a mutex, then the work
++ * loop gate of each client's command gate. Never from interrupt context, with
++ * a spin lock held or with preemption disabled. Before the service has
++ * started (or on a board whose configuration does not start it) the event is
++ * dropped and counted.
+  */
+ #ifndef _IOKIT_ARM_HID_DTV_HID_H_
+ #define _IOKIT_ARM_HID_DTV_HID_H_
+@@ -25,6 +34,7 @@
+ __BEGIN_DECLS
+ 
+ void dtv_hid_keyboard_event(uint32_t usage_page, uint32_t usage, int down);
++void dtv_hid_mouse_event(int dx, int dy, int wheel, uint32_t buttons);
+ 
+ __END_DECLS
+ 
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index ee0aab1..9867d3d 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -88,6 +88,11 @@ const char * gIOKernelConfigTables =
+     "     'IOMatchCategory' = DtvHIDKeyboard;"
+     "   },"
+     "   {"
++    "     'IOClass'         = DtvHIDMouse;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = DtvHIDMouse;"
++    "   },"
++    "   {"
+     "     'IOClass'         = DtvPCIe;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = DtvPCIe;"
+-- 
+2.52.0
+

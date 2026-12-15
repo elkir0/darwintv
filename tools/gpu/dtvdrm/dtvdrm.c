@@ -79,6 +79,13 @@ struct dtvdrm_mapping {
 	uint32_t handle;
 };
 
+/* A BO this connection holds: created, opened (the framebuffer) or imported (a surface). */
+struct dtvdrm_bo {
+	uint32_t handle;
+	uint32_t offset;
+	uint64_t size;
+};
+
 struct dtvdrm_conn {
 	bool in_use;
 	int fd;
@@ -92,6 +99,9 @@ struct dtvdrm_conn {
 	struct dtvdrm_mapping *mappings;
 	size_t mapping_count;
 	size_t mapping_cap;
+	struct dtvdrm_bo *bos;
+	size_t bo_count;
+	size_t bo_cap;
 };
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -295,6 +305,75 @@ static bool take_mapping_locked(struct dtvdrm_conn *c, void *addr, uint32_t *han
 	return false;
 }
 
+/* Record a BO of the connection; a handle already known gets the new offset and size. */
+static int record_bo_locked(struct dtvdrm_conn *c, uint32_t handle, uint32_t offset, uint64_t size)
+{
+	for (size_t i = 0; i < c->bo_count; i++) {
+		if (c->bos[i].handle == handle) {
+			c->bos[i].offset = offset;
+			c->bos[i].size = size;
+			return 0;
+		}
+	}
+	if (c->bo_count == c->bo_cap) {
+		size_t new_cap = c->bo_cap ? c->bo_cap * 2u : 32u;
+		struct dtvdrm_bo *next = realloc(c->bos, new_cap * sizeof(struct dtvdrm_bo));
+		if (!next)
+			return -1;
+		c->bos = next;
+		c->bo_cap = new_cap;
+	}
+	c->bos[c->bo_count].handle = handle;
+	c->bos[c->bo_count].offset = offset;
+	c->bos[c->bo_count].size = size;
+	c->bo_count++;
+	return 0;
+}
+
+static const struct dtvdrm_bo *lookup_bo_locked(const struct dtvdrm_conn *c, uint32_t handle)
+{
+	for (size_t i = 0; i < c->bo_count; i++) {
+		if (c->bos[i].handle == handle)
+			return &c->bos[i];
+	}
+	return NULL;
+}
+
+static void remove_bo_locked(struct dtvdrm_conn *c, uint32_t handle)
+{
+	for (size_t i = 0; i < c->bo_count; i++) {
+		if (c->bos[i].handle == handle) {
+			c->bos[i] = c->bos[c->bo_count - 1u];
+			c->bo_count--;
+			return;
+		}
+	}
+}
+
+/*
+ * Record a BO the kernel just gave the connection. When the record cannot be
+ * kept (no memory), the BO is freed again, so that no handle is left behind
+ * that the library does not know. Returns 0, or -1 with errno.
+ */
+static int keep_bo(int fd, const struct dtvdrm_kernel_ops *ops, uint32_t io_conn, uint32_t handle,
+		   uint32_t offset, uint64_t size, bool free_on_failure)
+{
+	pthread_mutex_lock(&g_lock);
+	struct dtvdrm_conn *c = find_conn_locked(fd);
+	int rc = c ? record_bo_locked(c, handle, offset, size) : -1;
+	pthread_mutex_unlock(&g_lock);
+	if (rc == 0)
+		return 0;
+
+	if (free_on_failure) {
+		uint64_t scalar = handle;
+		(void)ops->call_method(io_conn, DTV_V3D_SEL_FREE_BO, &scalar, 1, NULL, 0, NULL,
+				       NULL, NULL, NULL);
+	}
+	errno = c ? ENOMEM : EBADF;
+	return -1;
+}
+
 static void log_unsupported_request_once_locked(unsigned long request)
 {
 	for (size_t i = 0; i < g_logged_count; i++) {
@@ -440,6 +519,7 @@ int dtvdrm_close(int fd)
 	int owned_fd = c->fd;
 	free(c->tokens);
 	free(c->mappings);
+	free(c->bos);
 	memset(c, 0, sizeof(*c));
 	pthread_mutex_unlock(&g_lock);
 
@@ -483,6 +563,31 @@ int dtvdrm_get_version(int fd, uint32_t *version_out)
 		return -1;
 	}
 	*version_out = ver;
+	return 0;
+}
+
+int dtvdrm_bo_size(int fd, uint32_t handle, uint64_t *size_out)
+{
+	if (!size_out) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	pthread_mutex_lock(&g_lock);
+	struct dtvdrm_conn *c = find_conn_locked(fd);
+	if (!c) {
+		pthread_mutex_unlock(&g_lock);
+		errno = EBADF;
+		return -1;
+	}
+	const struct dtvdrm_bo *bo = lookup_bo_locked(c, handle);
+	if (!bo) {
+		pthread_mutex_unlock(&g_lock);
+		errno = ENOENT;
+		return -1;
+	}
+	*size_out = bo->size;
+	pthread_mutex_unlock(&g_lock);
 	return 0;
 }
 
@@ -629,9 +734,13 @@ int drmIoctl(int fd, unsigned long request, void *arg)
 		return call_struct_inout(ops, io_conn, DTV_V3D_SEL_GET_PARAM, arg,
 					 sizeof(struct drm_v3d_get_param));
 
-	case DRM_IOCTL_V3D_CREATE_BO:
-		return call_struct_inout(ops, io_conn, DTV_V3D_SEL_CREATE_BO, arg,
-					 sizeof(struct drm_v3d_create_bo));
+	case DRM_IOCTL_V3D_CREATE_BO: {
+		if (call_struct_inout(ops, io_conn, DTV_V3D_SEL_CREATE_BO, arg,
+				      sizeof(struct drm_v3d_create_bo)) != 0)
+			return -1;
+		const struct drm_v3d_create_bo *bo = (const struct drm_v3d_create_bo *)arg;
+		return keep_bo(fd, ops, io_conn, bo->handle, bo->offset, bo->size, true);
+	}
 
 	case DRM_IOCTL_V3D_GET_BO_OFFSET:
 		return call_struct_inout(ops, io_conn, DTV_V3D_SEL_GET_BO_OFFSET, arg,
@@ -663,8 +772,10 @@ int drmIoctl(int fd, unsigned long request, void *arg)
 		}
 		pthread_mutex_lock(&g_lock);
 		c = find_conn_locked(fd);
-		if (c)
+		if (c) {
 			remove_token_by_handle_locked(c, close_req->handle);
+			remove_bo_locked(c, close_req->handle);
+		}
 		pthread_mutex_unlock(&g_lock);
 		return 0;
 	}
@@ -701,6 +812,9 @@ int drmIoctl(int fd, unsigned long request, void *arg)
 		}
 		struct dtv_v3d_fb fb;
 		if (dtvdrm_open_fb(fd, &fb) != 0)
+			return -1;
+		/* The framebuffer is never freed: nothing to undo if it cannot be recorded. */
+		if (keep_bo(fd, ops, io_conn, fb.handle, fb.offset, fb.size, false) != 0)
 			return -1;
 		open_req->handle = fb.handle;
 		open_req->size = fb.size;
@@ -794,13 +908,47 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
 	return -1;
 }
 
+/*
+ * On DarwinTV the "dmabuf" Mesa imports is the ID of an IOSurface: the kernel
+ * maps the surface's memory in the GPU as a BO of this connection
+ * (DTV_V3D_SEL_IMPORT_SURFACE), the same handle for every import of the same
+ * surface. A kernel without the selector answers an error, and so does this
+ * function: Mesa then fails the import, and its caller copies instead.
+ */
 int drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle)
 {
-	(void)fd;
-	(void)prime_fd;
-	(void)handle;
-	errno = ENOTSUP;
-	return -1;
+	if (!handle || prime_fd < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	pthread_mutex_lock(&g_lock);
+	struct dtvdrm_conn *c = find_conn_locked(fd);
+	if (!c) {
+		pthread_mutex_unlock(&g_lock);
+		errno = EBADF;
+		return -1;
+	}
+	const struct dtvdrm_kernel_ops *ops = g_ops;
+	uint32_t io_conn = c->io_conn;
+	pthread_mutex_unlock(&g_lock);
+
+	struct dtv_v3d_import_surface req;
+	memset(&req, 0, sizeof(req));
+	req.surface_id = (uint32_t)prime_fd;
+	if (call_struct_inout(ops, io_conn, DTV_V3D_SEL_IMPORT_SURFACE, &req, sizeof(req)) != 0)
+		return -1;
+
+	pthread_mutex_lock(&g_lock);
+	c = find_conn_locked(fd);
+	bool known = c && lookup_bo_locked(c, req.handle) != NULL;
+	pthread_mutex_unlock(&g_lock);
+
+	/* A second import of the same surface returns a handle already recorded: never free it. */
+	if (keep_bo(fd, ops, io_conn, req.handle, req.offset, req.size, !known) != 0)
+		return -1;
+	*handle = req.handle;
+	return 0;
 }
 
 int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)

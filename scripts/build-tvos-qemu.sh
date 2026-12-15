@@ -65,10 +65,22 @@ grep -E '^Experimental|Error|ValueError|Traceback' "$out/run.log" | cut -c1-220 
 	echo "$0: the kit emitted no image ($out/run.log)" >&2
 	exit 1
 }
+# The kit refuses to overwrite a candidate that is already there ("Refuse to overwrite an existing
+# candidate") and the script would go on to pack the stale image under a fresh payload name: a boot
+# of a kernel that is not the one just built, which is what boot c1 of 2026-12-13 was.
+if [ "$out/kernel.macho" -ot "$kernel" ]; then
+	echo "$0: $out/kernel.macho is older than $kernel: the kit did not write ($out/run.log);" \
+		"remove the directory or build under another name" >&2
+	exit 1
+fi
 
 cd "$root"
+# --machine-identifier: without /chosen/unique-chip-id and chip-id the kernel publishes no
+# IOPlatformUUID, configd waits in gethostuuid() forever and lockdownd waits on configd, so no
+# client of lockdownd is ever answered.  The card's payloads carry it since 2026-12-07 22:53; the
+# QEMU payloads of 2026-12-12 and 13 did not.
 .venv/bin/python -m tools.payload pack \
 	--kernel "$out/kernel.macho" --phys-base 0x43000000 --mem-size 0xFD000000 --board virt \
-	--upper-bank --ramdisk-base 0x90000000 --ramdisk-size 0x9C400000 \
-	--cmdline 'debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress rd=md0 allow_static_exec' \
+	--upper-bank --ramdisk-base 0x90000000 --ramdisk-size 0x9C400000 --machine-identifier \
+	--cmdline "${TVOS_CMDLINE:-debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=md0 allow_static_exec}" \
 	--out "$work/payload-$name.bin"

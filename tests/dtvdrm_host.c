@@ -32,7 +32,14 @@
 #define FAKE_IORETURN_BAD_ARGUMENT (err_system(0x38) | err_sub(0) | 0x2c2)
 #define FAKE_IORETURN_IO_ERROR (err_system(0x38) | err_sub(0) | 0x2ca)
 #define FAKE_IORETURN_TIMEOUT (err_system(0x38) | err_sub(0) | 0x2d6)
+#define FAKE_IORETURN_UNSUPPORTED (err_system(0x38) | err_sub(0) | 0x2c7)
+#define FAKE_IORETURN_NOT_FOUND (err_system(0x38) | err_sub(0) | 0x2f0)
 #define FAKE_MAP_ANYWHERE 0x00000001u
+
+/* What the fake kernel answers to DTV_V3D_SEL_IMPORT_SURFACE. */
+#define FAKE_IMPORT_HANDLE 77u
+#define FAKE_IMPORT_OFFSET 0x00800000u
+#define FAKE_IMPORT_SIZE (1920ULL * 1088ULL * 4ULL)
 
 static int g_checks = 0;
 static int g_failed = 0;
@@ -199,6 +206,19 @@ static int32_t fake_call_method(uint32_t conn, uint32_t selector, const uint64_t
 		*output_struct_cnt = sizeof(fb);
 		break;
 	}
+	case DTV_V3D_SEL_IMPORT_SURFACE: {
+		struct dtv_v3d_import_surface imp;
+		if (input_struct_cnt != sizeof(imp) || !output_struct || !output_struct_cnt ||
+		    *output_struct_cnt < sizeof(imp))
+			return FAKE_IORETURN_BAD_ARGUMENT;
+		memcpy(&imp, input_struct, sizeof(imp));
+		imp.handle = FAKE_IMPORT_HANDLE;
+		imp.offset = FAKE_IMPORT_OFFSET;
+		imp.size = FAKE_IMPORT_SIZE;
+		memcpy(output_struct, &imp, sizeof(imp));
+		*output_struct_cnt = sizeof(imp);
+		break;
+	}
 	default:
 		return FAKE_IORETURN_BAD_ARGUMENT;
 	}
@@ -267,7 +287,8 @@ int main(void)
 	check(dtvdrm_get_version(fd, &abi_ver) == 0, "dtvdrm_get_version succeeds");
 	check(g_fake.last_selector == DTV_V3D_SEL_VERSION,
 	      "dtvdrm_get_version calls DTV_V3D_SEL_VERSION");
-	check(abi_ver == DTV_V3D_ABI_VERSION, "dtvdrm_get_version returns ABI version 1");
+	check(abi_ver == DTV_V3D_ABI_VERSION && abi_ver == 2u,
+	      "dtvdrm_get_version returns ABI version 2");
 
 	/* 2. DRM_IOCTL_V3D_GET_PARAM. */
 	struct drm_v3d_get_param gp = {
@@ -301,6 +322,9 @@ int main(void)
 	      "CREATE_BO passes input struct unchanged");
 	check(cbo.handle == 42u && cbo.offset == 0x00100000u,
 	      "CREATE_BO copies handle and offset back");
+	uint64_t created_size = 0;
+	check(dtvdrm_bo_size(fd, 42u, &created_size) == 0 && created_size == 65536u,
+	      "dtvdrm_bo_size returns the size of a created BO");
 
 	/* 4. DRM_IOCTL_V3D_GET_BO_OFFSET. */
 	struct drm_v3d_get_bo_offset gbo = {
@@ -400,6 +424,9 @@ int main(void)
 	      "GEM_OPEN name 1 maps to DTV_V3D_SEL_OPEN_FB");
 	check(gopen.handle == 99u && gopen.size == 1920ULL * 1080ULL * 4ULL,
 	      "GEM_OPEN returns framebuffer handle and size");
+	uint64_t fb_size = 0;
+	check(dtvdrm_bo_size(fd, 99u, &fb_size) == 0 && fb_size == 1920ULL * 1080ULL * 4ULL,
+	      "dtvdrm_bo_size returns the size of the framebuffer BO");
 
 	int calls_before_bad_open = g_fake.method_calls;
 	struct drm_gem_open gopen_bad = {
@@ -434,6 +461,10 @@ int main(void)
 	errno = 0;
 	check(dtvdrm_mmap(fd, 65536u, mbo.offset) == MAP_FAILED && errno == EINVAL,
 	      "GEM_CLOSE invalidates remembered mmap token");
+	uint64_t closed_size = 0;
+	errno = 0;
+	check(dtvdrm_bo_size(fd, 42u, &closed_size) == -1 && errno == ENOENT,
+	      "GEM_CLOSE forgets the size of the BO (ENOENT)");
 
 	/* 10. Duplicated fd resolution (as used by v3d_drm_screen_create). */
 	int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
@@ -469,17 +500,112 @@ int main(void)
 	errno = 0;
 	check(drmPrimeHandleToFD(fd, 1, 0, &out_fd) == -1 && errno == ENOTSUP,
 	      "drmPrimeHandleToFD returns -1 / ENOTSUP");
-	errno = 0;
-	check(drmPrimeFDToHandle(fd, 0, &out_h) == -1 && errno == ENOTSUP,
-	      "drmPrimeFDToHandle returns -1 / ENOTSUP");
 
-	/* 12. Version identification. */
+	/* 12. drmPrimeFDToHandle imports an IOSurface by its ID (DTV_V3D_SEL_IMPORT_SURFACE). */
+	const uint32_t surface_id = 1234u;
+	out_h = 0;
+	check(drmPrimeFDToHandle(fd, (int)surface_id, &out_h) == 0,
+	      "drmPrimeFDToHandle succeeds against a kernel with the import selector");
+	check(g_fake.last_selector == DTV_V3D_SEL_IMPORT_SURFACE,
+	      "drmPrimeFDToHandle calls DTV_V3D_SEL_IMPORT_SURFACE");
+	struct dtv_v3d_import_surface sent;
+	memcpy(&sent, g_fake.last_in_struct, sizeof(sent));
+	check(g_fake.last_in_struct_cnt == sizeof(struct dtv_v3d_import_surface) &&
+		  sent.surface_id == surface_id && sent.pad == 0u && sent.handle == 0u &&
+		  sent.offset == 0u && sent.size == 0u,
+	      "drmPrimeFDToHandle sends the surface ID, everything else zero");
+	check(g_fake.last_had_out_struct &&
+		  g_fake.last_out_struct_cap == sizeof(struct dtv_v3d_import_surface),
+	      "drmPrimeFDToHandle reads back the whole import structure");
+	check(out_h == FAKE_IMPORT_HANDLE, "drmPrimeFDToHandle returns the kernel's handle");
+
+	int calls_before_size = g_fake.method_calls;
+	uint64_t imported_size = 0;
+	check(dtvdrm_bo_size(fd, FAKE_IMPORT_HANDLE, &imported_size) == 0 &&
+		  imported_size == FAKE_IMPORT_SIZE,
+	      "dtvdrm_bo_size returns the size of the imported surface");
+	check(g_fake.method_calls == calls_before_size, "dtvdrm_bo_size makes no kernel call");
+
+	uint32_t again_h = 0;
+	check(drmPrimeFDToHandle(fd, (int)surface_id, &again_h) == 0 &&
+		  again_h == FAKE_IMPORT_HANDLE,
+	      "a second import of the same surface returns the same handle");
+	check(dtvdrm_bo_size(fd, FAKE_IMPORT_HANDLE, &imported_size) == 0 &&
+		  imported_size == FAKE_IMPORT_SIZE,
+	      "the size survives a second import of the same surface");
+
+	struct drm_v3d_mmap_bo imbo = {.handle = FAKE_IMPORT_HANDLE, .flags = 0u, .offset = 0u};
+	check(drmIoctl(fd, DRM_IOCTL_V3D_MMAP_BO, &imbo) == 0,
+	      "MMAP_BO of the imported BO succeeds");
+	void *imapped = dtvdrm_mmap(fd, (size_t)FAKE_IMPORT_SIZE, imbo.offset);
+	check(imapped != MAP_FAILED && g_fake.last_map_mem_type == FAKE_IMPORT_HANDLE &&
+		  g_fake.last_map_size == FAKE_IMPORT_SIZE,
+	      "dtvdrm_mmap maps the imported BO by its handle and size");
+	check(dtvdrm_munmap(fd, imapped, (size_t)FAKE_IMPORT_SIZE) == 0 &&
+		  g_fake.last_unmap_mem_type == FAKE_IMPORT_HANDLE,
+	      "dtvdrm_munmap unmaps the imported BO");
+
+	struct drm_gem_close iclose = {.handle = FAKE_IMPORT_HANDLE, .pad = 0u};
+	check(drmIoctl(fd, DRM_IOCTL_GEM_CLOSE, &iclose) == 0 &&
+		  g_fake.last_selector == DTV_V3D_SEL_FREE_BO &&
+		  g_fake.last_scalars[0] == FAKE_IMPORT_HANDLE,
+	      "GEM_CLOSE frees the imported BO with DTV_V3D_SEL_FREE_BO");
+	errno = 0;
+	check(dtvdrm_bo_size(fd, FAKE_IMPORT_HANDLE, &imported_size) == -1 && errno == ENOENT,
+	      "GEM_CLOSE forgets the imported BO (ENOENT)");
+
+	errno = 0;
+	check(dtvdrm_bo_size(fd, 555u, &imported_size) == -1 && errno == ENOENT,
+	      "dtvdrm_bo_size of a handle never imported fails with ENOENT");
+	errno = 0;
+	check(dtvdrm_bo_size(fd, 99u, NULL) == -1 && errno == EINVAL,
+	      "dtvdrm_bo_size without an output fails with EINVAL");
+	errno = 0;
+	check(dtvdrm_bo_size(-1, 99u, &imported_size) == -1 && errno == EBADF,
+	      "dtvdrm_bo_size on an unknown fd fails with EBADF");
+
+	/* A kernel of ABI version 1 has no selector 8: the import fails, Mesa copies instead. */
+	g_fake.next_method_kr = FAKE_IORETURN_UNSUPPORTED;
+	out_h = 0;
+	errno = 0;
+	check(drmPrimeFDToHandle(fd, (int)surface_id, &out_h) == -1 && errno == EIO && out_h == 0,
+	      "an old kernel's kIOReturnUnsupported gives -1 / EIO");
+	errno = 0;
+	check(dtvdrm_bo_size(fd, FAKE_IMPORT_HANDLE, &imported_size) == -1 && errno == ENOENT,
+	      "a failed import records no BO");
+	g_fake.next_method_kr = FAKE_IORETURN_NOT_FOUND;
+	errno = 0;
+	check(drmPrimeFDToHandle(fd, 4095, &out_h) == -1 && errno == EIO,
+	      "an unknown surface (kIOReturnNotFound) gives -1 / EIO");
+	g_fake.next_method_kr = FAKE_IORETURN_BAD_ARGUMENT;
+	errno = 0;
+	check(drmPrimeFDToHandle(fd, (int)surface_id, &out_h) == -1 && errno == EINVAL,
+	      "kIOReturnBadArgument from the import gives -1 / EINVAL");
+	g_fake.next_method_kr = FAKE_IORETURN_NO_MEMORY;
+	errno = 0;
+	check(drmPrimeFDToHandle(fd, (int)surface_id, &out_h) == -1 && errno == ENOMEM,
+	      "kIOReturnNoMemory from the import gives -1 / ENOMEM");
+
+	int calls_before_bad_prime = g_fake.method_calls;
+	errno = 0;
+	check(drmPrimeFDToHandle(fd, -1, &out_h) == -1 && errno == EINVAL,
+	      "drmPrimeFDToHandle rejects a negative ID with EINVAL");
+	errno = 0;
+	check(drmPrimeFDToHandle(fd, (int)surface_id, NULL) == -1 && errno == EINVAL,
+	      "drmPrimeFDToHandle rejects a NULL handle with EINVAL");
+	check(g_fake.method_calls == calls_before_bad_prime,
+	      "a rejected drmPrimeFDToHandle makes no kernel call");
+	errno = 0;
+	check(drmPrimeFDToHandle(-1, (int)surface_id, &out_h) == -1 && errno == EBADF,
+	      "drmPrimeFDToHandle on an unknown fd fails with EBADF");
+
+	/* 13. Version identification. */
 	drmVersionPtr ver = drmGetVersion(fd);
 	check(ver != NULL && ver->name != NULL && strcmp(ver->name, "v3d") == 0,
 	      "drmGetVersion identifies driver as v3d");
 	drmFreeVersion(ver);
 
-	/* 13. Unsupported ioctl request fails with ENOTSUP (and logs once). */
+	/* 14. Unsupported ioctl request fails with ENOTSUP (and logs once). */
 	int calls_before_unsup = g_fake.method_calls;
 	struct drm_v3d_submit_tfu tfu;
 	memset(&tfu, 0, sizeof(tfu));
@@ -491,7 +617,7 @@ int main(void)
 	      "unsupported ioctl returns -1 / ENOTSUP (second call)");
 	check(g_fake.method_calls == calls_before_unsup, "unsupported ioctl makes no kernel call");
 
-	/* 14. Kernel IOReturn error mapping. */
+	/* 15. Kernel IOReturn error mapping. */
 	g_fake.next_method_kr = FAKE_IORETURN_TIMEOUT;
 	errno = 0;
 	check(drmIoctl(fd, DRM_IOCTL_V3D_SUBMIT_CL, &scl) == -1 && errno == ETIMEDOUT,
@@ -517,7 +643,7 @@ int main(void)
 	check(dtvdrm_open() == -1 && errno == EIO,
 	      "dtvdrm_open maps service_open failure to -1 / EIO");
 
-	/* 15. Close and EBADF after close. */
+	/* 16. Close and EBADF after close. */
 	check(dtvdrm_close(fd) == 0, "dtvdrm_close succeeds");
 	check(g_fake.close_calls == 1 && g_fake.last_closed_conn == 1u,
 	      "dtvdrm_close calls service_close with connection handle");

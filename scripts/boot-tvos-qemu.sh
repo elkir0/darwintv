@@ -16,6 +16,15 @@
 # lines that matter are printed.  The root image must be exactly 0x9C400000 bytes unless the
 # payload was packed otherwise.
 #
+# TVOS_USB=1 gives the guest a keyboard: QEMU's xHCI controller (`-device qemu-xhci`, which
+# lands at 00.2 of bus 0, after the host bridge and the default NIC: QEMU 11.1, 2026-12-13) with
+# a USB boot keyboard on it (`-device usb-kbd`), and opens QEMU's monitor on the Unix socket
+# NAME.monitor in the work directory in place of `-monitor none`, so that scripts/qemu-key.sh can
+# type on that keyboard.  Without it the command line is unchanged: no USB, `-monitor none`.
+#
+# TVOS_USB_DISK=PATH gives the guest a disk beside the keyboard: QEMU's `usb-storage` on the same
+# controller, the file read-only (`readonly=on`), found by the kernel with dtvdisk=usb (patch 0110).
+#
 # Needs qemu-system-aarch64 and dtc.
 
 set -euo pipefail
@@ -53,25 +62,84 @@ dd if="$rootimg" of="$ram" bs=33554432 seek=40 conv=notrunc 2>/dev/null
 # The device tree of the machine, with the range of the root for the loader.
 make -C "$root/bootloader" BOARD=qemu-virt-dtb >"$work/loader-build.log" 2>&1
 build=$root/bootloader/build/qemu-virt-dtb
-qemu-system-aarch64 -M "virt,gic-version=2,dumpdtb=$work/machine.dtb" -m 4G -display none >/dev/null
-dtc -I dtb -O dts -o "$work/machine.dts" "$work/machine.dtb" 2>/dev/null
-awk -v cells="0x00 0x90000000 0x00 $(printf '0x%x' "$size")" '
-	/^\treserved-memory \{$/ { inside = 1 }
-	{ print }
-	inside && /^\t\tranges;$/ {
-		print "\t\tramdisk@90000000 {"
-		print "\t\t\treg = <" cells ">;"
-		print "\t\t};"
-		inside = 0
-	}' "$work/machine.dts" > "$work/ramdisk.dts"
-dtc -I dts -O dtb -o "$work/ramdisk.dtb" "$work/ramdisk.dts" 2>/dev/null
+qemu-system-aarch64 -M "virt,gic-version=${TVOS_GIC:-2},dumpdtb=$work/machine.dtb" -m 4G -display none >/dev/null
+# The ranges of RAM the guest must not be handed, as children of /reserved-memory: the loader reads
+# this node (bootloader/src/fdt.c, fdt_reserved_regions), withholds what it names from the kernel
+# (patch 0039), and the kernel never releases those pages to its free lists.  QEMU 11.1.0's tree of
+# -M virt has no /reserved-memory node at all, so the node is created here with fdtput instead of
+# being inserted into a dump of the tree: the insertion this replaces was an awk anchored on
+# `reserved-memory {`, which never fired, and an image of 0x9C400000 bytes at 0x90000000 was
+# therefore handed to the kernel as free memory.  Its own allocations then wrote over the root and
+# the HFS+ B-trees came back as garbage -- 8,319 `hfs_swap_BTNode: invalid forward link (…)` and 375
+# `ChunkCompression.cpp:428: expected size …, found …` in one minute of guest time (2026-12-12).
+cp "$work/machine.dtb" "$work/ramdisk.dtb"
+fdtput -c "$work/ramdisk.dtb" /reserved-memory
+fdtput -c "$work/ramdisk.dtb" /reserved-memory/ramdisk@90000000
+fdtput -t x "$work/ramdisk.dtb" /reserved-memory/ramdisk@90000000 reg 0 0x90000000 0 \
+	"$(printf '0x%x' "$size")"
+# The framebuffer the guest draws into.  The machine of QEMU hands none over, so the tree gets a
+# simple-framebuffer -- read by the loader (bootloader/src/fdt.c, fdt_framebuffer) and published by
+# the kernel as its console, which is the surface DtvFramebuffer serves -- and a withheld range of
+# the same name under /reserved-memory, without which the loader refuses a framebuffer that the
+# kernel would allocate.  The address is the one tools.qemufb reads (tools/qemufb/frame.py,
+# FB_ADDRESS) at the geometry of tvOS on an Apple TV HD (2026-12-12).
+fb_address=0x80000000
+fb_width=1920
+fb_height=1080
+fb_bytes=$((fb_width * fb_height * 4))
+fdtput -c "$work/ramdisk.dtb" /framebuffer@80000000
+fdtput -t s "$work/ramdisk.dtb" /framebuffer@80000000 compatible simple-framebuffer
+fdtput -t x "$work/ramdisk.dtb" /framebuffer@80000000 reg 0 "$fb_address" 0 "$(printf '0x%x' "$fb_bytes")"
+fdtput -t i "$work/ramdisk.dtb" /framebuffer@80000000 width "$fb_width"
+fdtput -t i "$work/ramdisk.dtb" /framebuffer@80000000 height "$fb_height"
+fdtput -t i "$work/ramdisk.dtb" /framebuffer@80000000 stride "$((fb_width * 4))"
+fdtput -t s "$work/ramdisk.dtb" /framebuffer@80000000 format a8r8g8b8
+fdtput -c "$work/ramdisk.dtb" /reserved-memory/framebuffer@80000000
+fdtput -t x "$work/ramdisk.dtb" /reserved-memory/framebuffer@80000000 reg 0 "$fb_address" 0 "$(printf '0x%x' "$fb_bytes")"
+dtc -I dtb -O dts -o "$work/ramdisk.dts" "$work/ramdisk.dtb" 2>/dev/null
 
 rm -f "$log"
 start=$(date +%s)
-qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a76 -smp 4 -m 4G \
+# The CPU and the accelerator: `cortex-a76` under TCG is the bench that every log of the tree was
+# taken on; `TVOS_ACCEL=hvf TVOS_CPU=host` runs the same guest on the host's own core, which is the
+# only way a boot of tvOS is short enough to iterate on (2026-12-12).  Empty TVOS_ACCEL leaves
+# QEMU's own choice alone.
+#
+# The interrupt controller follows the accelerator: `hvf` refuses a GICv2 ("HVF does not support
+# GICv2 emulation") and accepts a GICv3, so TVOS_GIC=3 is what makes TVOS_ACCEL=hvf possible
+# (ADR 0017, L24).  The faithful bench stays TVOS_GIC=2 under TCG, and it is the one that decides
+# a wall.  The payload describes both controllers in one node, so the same payload boots either
+# (tools/adt/adt.py, QEMU_VIRT; pexpert/arm/pe_gicv3.c).
+cpu=${TVOS_CPU:-cortex-a76}
+gic=${TVOS_GIC:-2}
+accel=()
+[ -n "${TVOS_ACCEL:-}" ] && accel=(-accel "$TVOS_ACCEL")
+# The keyboard of TVOS_USB=1 (and monitor for scripts/qemu-key.sh) and optional USB mass storage
+# disk of TVOS_USB_DISK=PATH share one qemu-xhci controller.
+monitor=(-monitor none)
+usb=()
+if [ "${TVOS_USB:-0}" = 1 ] || [ -n "${TVOS_USB_DISK:-}" ]; then
+	usb=(-device "qemu-xhci,id=xhci")
+fi
+if [ "${TVOS_USB:-0}" = 1 ]; then
+	rm -f "$work/$name.monitor"
+	monitor=(-monitor "unix:$work/$name.monitor,server,nowait")
+	usb+=(-device "usb-kbd,bus=xhci.0,id=kbd")
+fi
+if [ -n "${TVOS_USB_DISK:-}" ]; then
+	[ -f "$TVOS_USB_DISK" ] || {
+		echo "$0: TVOS_USB_DISK not found: $TVOS_USB_DISK" >&2
+		exit 1
+	}
+	usb+=(-drive "if=none,id=usbdisk,format=raw,file=$TVOS_USB_DISK,readonly=on"
+		-device "usb-storage,bus=xhci.0,drive=usbdisk")
+fi
+qemu-system-aarch64 -M "virt,gic-version=$gic" -cpu "$cpu" -smp 4 -m 4G \
+	${accel[@]+"${accel[@]}"} \
 	-object "memory-backend-file,id=mem,size=4G,mem-path=$ram,share=on" -machine memory-backend=mem \
 	-kernel "$build/loader8.img" -initrd "$payload" -dtb "$work/ramdisk.dtb" \
-	-serial "file:$log" -display none -monitor none </dev/null >"$work/$name.qemu.out" 2>&1 &
+	-serial "file:$log" -display none "${monitor[@]}" ${usb[@]+"${usb[@]}"} \
+	</dev/null >"$work/$name.qemu.out" 2>&1 &
 qpid=$!
 for ((i = 0; i < timeout; i++)); do
 	if LC_ALL=C grep -a -q 'panic(cpu' "$log" 2>/dev/null; then

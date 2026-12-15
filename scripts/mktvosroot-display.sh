@@ -6,7 +6,7 @@
 #   scripts/mktvosroot-display.sh [-s SIZE] [-t MIB] [-r MOUNTPOINT] -o IMAGE MOUNTPOINT_OF_THE_FULL_ROOT
 #   scripts/mktvosroot-display.sh [-r MOUNTPOINT] -V MOUNTPOINT_OF_AN_IMAGE MOUNTPOINT_OF_THE_FULL_ROOT
 #
-# The source is the whole root of tvOS (~/dev/darwintv-apple/root/tvos-root-full.img), mounted
+# The source is a whole root of tvOS (an image kept outside the repository), mounted
 # read-only, with the key _PanicOnCrash of its jobs renamed (tools/tvosroot/nopanic.py).  The
 # guest of scripts/boot-tvos-qemu.sh holds a root of 0x9c400000 bytes (2500 MiB) at 0x90000000.
 #
@@ -95,7 +95,12 @@ left_out=(.fseventsd .Trashes .Spotlight-V100
 	usr/standalone
 	System/Library/SpellingKeyboardSpeechModels
 	System/Library/PreinstalledAssetsV2
-	System/Library/Audio
+	# Keep System/Library/Audio/UISounds (focus_change_*.caf needed by UIKit
+	# _UIFocusSoundPool, L34) while leaving Plug-Ins/HAL/VirtualAudio.plugin (L7),
+	# Tunings (57 MiB) and MIDI Drivers out.
+	"System/Library/Audio/MIDI Drivers"
+	System/Library/Audio/Plug-Ins
+	System/Library/Audio/Tunings
 	System/Library/Photos
 	System/Library/Assistant
 	System/Library/ScreenReader
@@ -160,6 +165,11 @@ for path in "${left_out[@]}"; do
 	verify_rules+=(--exclude "/$path/")
 done
 rsync_rules+=(--exclude "/$cache/")
+# The Mac leaves a `/.file` at the root of a volume of the IPSW, owned by root and unreadable to the
+# account that builds the image; it is a marker of the medium, no boot reads it, and counting it as
+# a missing entry made the verifier fail on an otherwise complete image (2026-12-12).
+rsync_rules+=(--exclude "/.file")
+verify_rules+=(--exclude "/.file")
 for path in "${pruned[@]}"; do
 	verify_rules+=(--prune "/$path/")
 done
@@ -323,6 +333,27 @@ fi
 rm -rf "$mnt/.fseventsd"
 sync
 verify "$mnt"
+
+# 5b. The store of accountsd, after the check and before the detach, because it is an entry the
+# reference does not have: a valid CoreData store of the guest's own model (accounts.momd, current
+# version accounts29), built on the host and left mode 666 so that a guest which is not its owner can
+# write it. Without it the daemon cannot add its persistent store, asserts "Unexpected number of
+# persistent stores (0), expected 1" on the queue NSManagedObjectContext, and dies fifteen
+# milliseconds after launchd starts it, a hundred times a boot (docs/limits.md, L27).
+if [ -n "$reference" ]; then
+	momd="$reference/System/Library/PrivateFrameworks/AccountsDaemon.framework/accounts.momd"
+	accounts="$mnt/private/var/mobile/Library/Accounts"
+	if [ -d "$momd" ] && command -v swift >/dev/null; then
+		mkdir -p "$accounts"
+		rm -f "$accounts/Accounts3.sqlite" "$accounts/Accounts3.sqlite-wal" "$accounts/Accounts3.sqlite-shm"
+		swift "$root/tools/tvosroot/mkaccountsstore.swift" "$momd" "$accounts/Accounts3.sqlite"
+		rm -f "$accounts/Accounts3.sqlite-wal" "$accounts/Accounts3.sqlite-shm"
+		chmod 666 "$accounts/Accounts3.sqlite"
+		echo "the store of accountsd: $(stat -f %z "$accounts/Accounts3.sqlite") bytes, mode 666"
+	else
+		echo "$0: no $momd or no swift: the store of accountsd is not seeded" >&2
+	fi
+fi
 hdiutil detach "$dev" -quiet
 dev=
 

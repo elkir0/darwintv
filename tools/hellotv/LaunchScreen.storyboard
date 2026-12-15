@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- The launch screen of HelloTV, the screen tvOS shows from the click on the tile to the first
+     frame of the app.  Compiled by ibtool into HelloTV.app/LaunchScreen.storyboardc.  The
+     document type and launchScreen="YES" are those of the launch screen of Xcode's tvOS App
+     template (tvOS App Base.xctemplate): with the type of a plain storyboard, ibtool answers
+     "Interface Builder can't determine the type of LaunchScreen.storyboard". -->
+<document type="com.apple.InterfaceBuilder.AppleTV.Storyboard" version="3.0" toolsVersion="23504" targetRuntime="AppleTV" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="dtv-launch">
+    <device id="appleTV" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23506"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--The green field of the app, so that the launch and the first frame of the app are one colour-->
+        <scene sceneID="dtv-launch-scene">
+            <objects>
+                <viewController id="dtv-launch" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="dtv-launch-view">
+                        <rect key="frame" x="0.0" y="0.0" width="1920" height="1080"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" red="0.05" green="0.55" blue="0.25" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <viewLayoutGuide key="safeArea" id="dtv-launch-safe"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="dtv-launch-responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

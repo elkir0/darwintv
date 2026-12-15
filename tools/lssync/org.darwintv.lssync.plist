@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.darwintv.lssync</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/dtv-lssync</string>
+		<string>8</string>
+		<string>37</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/private/var/tmp/dtv-lssync.txt</string>
+	<key>StandardErrorPath</key>
+	<string>/private/var/tmp/dtv-lssync.txt</string>
+</dict>
+</plist>

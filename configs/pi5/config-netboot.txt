@@ -11,6 +11,10 @@ ramfsaddr=0x08000000
 
 uart_2ndstage=1
 
+# Inherit the PCIe x4 link to RP1 that the bootloader brings up (ADR 0014, D1).
+# Documented bootloader parameter; the EEPROM is not modified.
+pciex4_reset=0
+
 framebuffer_width=1920
 framebuffer_height=1080
 framebuffer_depth=32

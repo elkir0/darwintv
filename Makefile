@@ -5,7 +5,7 @@ BOARD ?= pi5
 XNU_VERSION ?= xnu-8796.141.3
 KERNEL ?= build/kernel.development.bcm2712
 
-.PHONY: help bootstrap check lint test fmt docs loader qemu testpayload xnu-fetch xnu-patches fetch-dtb refs netboot publish-netboot payload hw-smoke clean
+.PHONY: help bootstrap check lint test fmt docs loader qemu testpayload hellotv lssync xnu-fetch xnu-patches fetch-dtb refs netboot publish-netboot payload hw-smoke clean
 
 help:
 	@echo "DarwinTV"
@@ -54,6 +54,12 @@ qemu:
 
 testpayload:
 	./scripts/mktestpayload.sh $(VARIANT)
+
+hellotv:
+	$(MAKE) -C tools/hellotv
+
+lssync:
+	$(MAKE) -C tools/lssync
 
 xnu-fetch:
 	./scripts/fetch-xnu.sh $(XNU_VERSION)

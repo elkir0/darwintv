@@ -20,11 +20,7 @@ Layout (MBR)
                       volume of the IPSW again: the copies had lost the write bits
                       of the group and of the others, and the sticky and set-user-ID
                       bits (/private/var/tmp 1777, /private/var/run 0775).
-                    Since 2026-12-07, in the night (Q94):
-                    - private/var/keybags/systembag.kb is a system keybag of
-                      ours, 0600 in a directory 0700: a plist with one key,
-                      KeyBagKeys, eight bytes of ours (scripts/tvosroot-keybag.sh;
-                      `--remove` takes it away).  The author chose that road.
+                    Since 2026-12-07, in the night:
                     - System/Library/xpc/launchd.plist, the job cache of launchd,
                       has the key _PanicOnCrash of its 7 jobs renamed
                       _PanicOnCrasX, as the job plists already had
@@ -79,10 +75,9 @@ Expected on the UART with this card, the service uninstalled (115200 8N1)
   com.apple.xpc.launchd|... <Notice>: hello             (boot +53 s on 2026-12-07)
   (fsck) Doing boot task ... (mount-phase-1) Doing boot task
   dtv shim: mount -P answers 0; 2 arguments: -P 1
-  then the boot tasks up to keybag, which fails for want of the system keybag and
-  asks a reboot (docs/open-questions.md, Q94).  That is what the rehearsal under
-  QEMU showed on 2026-12-07 (logs/qemu_20261207-s4q-a3b-disk-shimids.log); the
-  board has not run this payload yet.
+  then the boot tasks up to where the rehearsal under QEMU stopped on 2026-12-07
+  (logs/qemu_20261207-s4q-a3b-disk-shimids.log); the board has not run this
+  payload yet.
 
   The kernel through 0064 over TFTP, with `dtv_cow=1 dtv_root_rw=1
   launchd_unsecure_cache=1 rd=disk0s2` (the root writable in memory: nothing is

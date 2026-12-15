@@ -20,7 +20,7 @@ MASTER_LINE = re.compile(r"^(?P<number>\d+)\s+AUE_\w+\s+ALL\s+\{[^()]*?\b(?P<nam
 DTV_ENTRY = re.compile(r"^\s*SYS_(?P<name>[A-Z0-9_]+)\s*=\s*(?P<number>\d+)", re.MULTILINE)
 
 # What dtv.h calls by the name of its prototype, where the table names it otherwise.
-OTHER_NAME = {"close": "sys_close"}
+OTHER_NAME = {"close": "sys_close", "sysctlbyname": "sys_sysctlbyname"}
 
 
 def master_numbers() -> dict[str, int]:

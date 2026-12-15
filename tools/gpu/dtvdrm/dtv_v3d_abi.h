@@ -24,7 +24,11 @@
  *     IOConnectMapMemory64(connection, handle, mach_task_self(), ...): the
  *     memory type of the mapping is the handle of the BO;
  *   - the framebuffer the loader hands over (the one on HDMI) can be opened
- *     as a BO, so that the GPU draws straight into what the screen shows.
+ *     as a BO, so that the GPU draws straight into what the screen shows;
+ *   - an IOSurface can be imported as a BO (DTV_V3D_SEL_IMPORT_SURFACE, the
+ *     stand-in for a dmabuf), so that the GPU renders into the surface in
+ *     place; its pages stay cached for the CPU, so the kernel cleans and
+ *     invalidates them around each submission that names the BO.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -41,7 +45,7 @@
 #define DTV_V3D_CONNECT_TYPE 0u
 
 /* The version of this interface, returned by DTV_V3D_SEL_VERSION. */
-#define DTV_V3D_ABI_VERSION 1u
+#define DTV_V3D_ABI_VERSION 2u
 
 /*
  * The selectors of DtvV3DUserClient::externalMethod(). "in" and "out" are the
@@ -61,8 +65,14 @@ enum dtv_v3d_selector {
 	/* in and out: struct drm_v3d_get_bo_offset. */
 	DTV_V3D_SEL_GET_BO_OFFSET = 4,
 	/* in: struct drm_v3d_submit_cl. Synchronous: returns when the render is
-	 * done; kIOReturnTimeout after DTV_V3D_SUBMIT_TIMEOUT_MS. The fields
-	 * bo_handles and bo_handle_count are ignored (every BO stays mapped). */
+	 * done; kIOReturnTimeout after DTV_V3D_SUBMIT_TIMEOUT_MS. Every BO stays
+	 * mapped whether the submission names it or not. bo_handles (a pointer
+	 * in the caller, to bo_handle_count handles of uint32_t, at most 1024)
+	 * names the BOs whose CPU caches are kept coherent: for each imported
+	 * surface among them (DTV_V3D_SEL_IMPORT_SURFACE), the data cache is
+	 * cleaned and invalidated before the job starts and again after it
+	 * ends. Other handles are ignored; a pointer that cannot be read is
+	 * kIOReturnBadArgument. */
 	DTV_V3D_SEL_SUBMIT_CL = 5,
 	/* in and out: struct drm_v3d_wait_bo. Returns at once (submissions are
 	 * synchronous). */
@@ -70,6 +80,15 @@ enum dtv_v3d_selector {
 	/* out: struct dtv_v3d_fb. The framebuffer of the loader as a BO; the
 	 * same handle is returned to every caller, and it is never freed. */
 	DTV_V3D_SEL_OPEN_FB = 7,
+	/* in and out: struct dtv_v3d_import_surface (since version 2). The
+	 * memory of an IOSurface as a BO of the caller, mapped in the GPU until
+	 * DTV_V3D_SEL_FREE_BO or the close of the connection, which keep the
+	 * surface alive until then. A second import of the same surface by the
+	 * same connection returns the same handle (one handle per surface, as
+	 * Linux gives one GEM handle per dmabuf). kIOReturnNotFound when no
+	 * surface has that ID; a kernel of version 1 answers
+	 * kIOReturnUnsupported. */
+	DTV_V3D_SEL_IMPORT_SURFACE = 8,
 	DTV_V3D_SEL_COUNT
 };
 
@@ -85,6 +104,15 @@ struct dtv_v3d_fb {
 	uint32_t stride; /* bytes from one row to the next */
 	uint32_t format; /* an OSType, as IOSurface gives it: 'BGRA' = 0x42475241 */
 	uint64_t size;   /* bytes of the BO: stride * height, rounded up to 4 KiB */
+};
+
+/* An IOSurface imported as a BO (DTV_V3D_SEL_IMPORT_SURFACE). */
+struct dtv_v3d_import_surface {
+	uint32_t surface_id; /* in: the IOSurface ID */
+	uint32_t handle;     /* out: a BO handle, valid for every selector */
+	uint32_t offset;     /* out: its address in the GPU address space */
+	uint32_t pad;        /* zero */
+	uint64_t size;       /* out: bytes of the BO: the surface's memory, rounded up to 4 KiB */
 };
 
 /* 'BGRA' as an OSType (the IOSurface format of the display, `fmt 0x42475241` in

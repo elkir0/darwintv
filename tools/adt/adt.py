@@ -108,18 +108,10 @@ DISPLAY_COMPATIBLE = "darwintv,boot-framebuffer"
 DISPLAY_WIDTH = 1920
 DISPLAY_HEIGHT = 1080
 
-# /defaults/no-effaceable-storage: the device has no effaceable storage, where the boot
-# loader of a device of Apple's keeps the key that wraps the system keybag.  ios-sweet reads
-# the boot task `keybag` as needing that property for keybagd to take
-# /private/var/keybags/systembag.kb as a plain plist (NOTES.md, boot 0038w, MIT).  What was
-# seen here is less: on a root of a disk that holds the file, the boot task passes under
-# QEMU with the FILE ALONE, the tree of the guest holding no /defaults
-# (logs/qemu_20261207-s4q-d-disk-keybag.log, lines 176-187); without the file it fails
-# (logs/qemu_20261207-s4q-a3b-disk-shimids.log: docs/facts.md, "The root of the interface
-# by the card").  The property is Apple's, for its devices without effaceable storage; the
-# author decided on 2026-12-07 to carry it with a system keybag of ours on the root
-# (docs/open-questions.md, Q94): so the tree carries the node only when asked, and the boot
-# of the board will say whether it changes anything.
+# /defaults/no-effaceable-storage: the node that declares a device without effaceable storage,
+# the memory where the boot loader of a device of Apple's keeps a key.  The property is Apple's,
+# for its devices that have none; ios-sweet carries it under the same name (NOTES.md, boot 0038w,
+# MIT).  The tree carries the node only when asked.
 NO_EFFACEABLE_STORAGE = 1
 
 # /chosen/unique-chip-id and /chosen/chip-id: XNU derives IOPlatformUUID only from these
@@ -132,6 +124,22 @@ NO_EFFACEABLE_STORAGE = 1
 # them only when asked.
 MACHINE_UNIQUE_CHIP_ID = bytes.fromhex("d6410a22f39128ad")
 MACHINE_CHIP_ID = 0x7000
+
+# /cpus/cpuN: the properties XNU reads of a core (``ml_parse_cpu_topology()``,
+# osfmk/arm64/machine_routines.c: ``state``, ``reg`` mandatory; ``die-cluster-id``,
+# ``cluster-core-id``; IODTPlatformExpert::createNubs() gives a node whose
+# ``device_type`` is ``cpu`` its ``logical-cpu-id``) and the compatible string the
+# IOCPU of the board matches (DtvCPU, iokit/KernelConfigTables.cpp).  The cores of
+# both machines are Cortex-A76: the firmware's tree of the Pi 5 and QEMU's tree with
+# ``-cpu cortex-a76`` both say ``arm,cortex-a76``.  The layout follows ios-sweet
+# (tools/mkadt.py, ``cpu_nodes``, MIT) and xnu-on-pi (loader/Loader.swift,
+# ``writeCPUNode``): ``state`` ``running`` for the boot CPU only, ``reg`` the MPIDR.
+CPU_COMPATIBLE = "arm,cortex-a76"
+
+# /psci: the compatible strings of the node in the firmware's tree of the Pi 5, which
+# QEMU's tree lists too (with "arm,psci" after them); xnu-on-pi writes the same node in
+# its ADT (loader/Loader.swift, "psci", "method").  Two NUL-terminated strings.
+PSCI_COMPATIBLE = b"arm,psci-1.0\0arm,psci-0.2\0"
 
 
 @dataclass(frozen=True)
@@ -162,6 +170,25 @@ class Board:
     peripheral interrupt.  The driver of the card reads the node at run time and does
     not depend on the number (bsd/dev/dtv_sdhci_bcm2712.c, patch 0050):
     with no node, or with a number that is not the board's, it polls.
+
+    ``gpu_hub_spi`` and ``gpu_core_spi`` are the shared peripheral interrupts
+    of the V3D 7.1 GPU (hub first, then core 0; 0 means no GPU node).
+
+    ``cpu_mpidrs`` are the cores, as the ``reg`` of the ``cpu`` nodes of the
+    machine's tree gives them: the affinity fields of ``MPIDR_EL1`` (Aff1:Aff0),
+    the boot CPU first.  XNU reads ``reg`` as the physical ID of a core
+    (``ml_parse_cpu_topology``, ``osfmk/arm64/machine_routines.c``) and starts
+    the others through PSCI ``CPU_ON`` with that value as the target.
+    ``psci_method`` is the conduit of PSCI, the ``method`` of ``/psci`` in the
+    machine's tree: ``smc`` or ``hvc``.
+
+    ``pcie_ecam``, ``pcie_mem32`` and ``pcie_intx_spis`` describe a PCIe host
+    with a generic ECAM, on a machine that has one: the ECAM window (base and
+    size, absolute physical addresses), the 32-bit non-prefetchable memory
+    window the kernel assigns BARs in (base and size; the CPU address is the
+    bus address), and the shared peripheral interrupts of INTA to INTD of slot
+    0, which the other slots reach through the standard swizzle.  None and an
+    empty tuple mean no PCIe host node.
     """
 
     compatible: str
@@ -175,6 +202,18 @@ class Board:
     uart_spi: int
     sdio1_reg: tuple[tuple[int, int], tuple[int, int]] | None = None
     sdio1_spi: int = 0
+    gpu_hub_spi: int = 0
+    gpu_core_spi: int = 0
+    cpu_mpidrs: tuple[int, ...] = (0,)
+    psci_method: str = "smc"
+    pcie_ecam: tuple[int, int] | None = None
+    pcie_mem32: tuple[int, int] | None = None
+    pcie_intx_spis: tuple[int, ...] = ()
+    pcie_brcm_reg: tuple[int, int] | None = None
+    pcie_mip_reg: tuple[int, int] | None = None
+    pcie_mip_msi_addr: int = 0
+    pcie_mip_spi_base: int = 0
+    pcie_mip_spi_count: int = 0
 
 
 # Raspberry Pi 5 (BCM2712); addresses: docs/hardware/pi5.md.
@@ -212,23 +251,73 @@ PI5 = Board(
         ((-0x7B000C00) % (1 << 64), 0x200),
     ),
     sdio1_spi=273,
+    # The firmware's tree: `gpu@1002000000` (`brcm,2712-v3d`),
+    # `interrupts = <0 250 4>, <0 249 4>` (hub first, then core 0), both
+    # level-sensitive, active high; confirmed on the board at INTIDs 282 and
+    # 281 (docs/facts.md, "The interrupts of the GPU (Q57)").
+    gpu_hub_spi=250,
+    gpu_core_spi=249,
+    # The firmware's tree, read on the board (docs/facts.md, "Cores in the firmware's
+    # tree" and "PSCI in the firmware's tree"): `/cpus/cpu@0` to `cpu@3` with `reg`
+    # 0x0, 0x100, 0x200, 0x300, the core number in Affinity1, `enable-method` `psci`;
+    # `/psci` with `method = "smc"`.
+    cpu_mpidrs=(0x000, 0x100, 0x200, 0x300),
+    psci_method="smc",
+    # The firmware's tree (docs/research/2026-12-06-pi5-storage-pcie-rp1.md, §3.1, §3.2, §4.7):
+    # `/axi/pcie@1000120000` (`pcie2`, `brcm,bcm2712-pcie`, 0x9310 bytes, x4 link to RP1) and
+    # `/axi/msi-controller@1000130000` (`mip0`, 0xc0 bytes, MSI address 0xff_fffff000, 64 edge
+    # SPIs starting at GIC SPI 128).  ADR 0014 gate G3a (DtvPCIe, patch 0104).
+    pcie_brcm_reg=(0x10_0012_0000, 0x9310),
+    pcie_mip_reg=(0x10_0013_0000, 0xC0),
+    pcie_mip_msi_addr=0xFF_FFFF_F000,
+    pcie_mip_spi_base=128,
+    pcie_mip_spi_count=64,
 )
 
-# QEMU ``-M virt,gic-version=2`` (scripts/run-qemu.sh, BOARD=qemu-virt-dtb), from
-# the device tree QEMU hands out: PL011 at 0x09000000 (0x1000), GIC distributor at
+# QEMU ``-M virt`` (scripts/run-qemu.sh, BOARD=qemu-virt-dtb), from the device
+# tree QEMU hands out: PL011 at 0x09000000 (0x1000), GIC distributor at
 # 0x08000000 and CPU interface at 0x08010000 (0x10000 each).  The window starts at
 # the lowest of those addresses so that its base is not zero.
+#
+# The tree names three register blocks, and the bench has two controllers to
+# describe with them: with ``gic-version=2`` the second block is the CPU
+# interface (0x08010000), and with ``gic-version=3`` -- the only machine
+# ``-accel hvf`` accepts -- the third is the redistributor region
+# (0x080a0000, 0xf60000: QEMU 11.1.0's own tree, dumped at both versions).
+# One payload therefore boots both benches: the kernel reads GICD_PIDR2 and
+# takes the block its architecture says (pexpert/arm/pe_gicv2.c and
+# pe_gicv3.c).  A v2 driver reads reg[2], a v3 driver reads reg[4].
 QEMU_VIRT = Board(
     compatible="linux,dummy-virt",
     model="QEMU virt machine",
     soc_base=0x08000000,
     soc_size=0x02000000,
     uart_reg=(0x01000000, 0x1000),
-    gic_reg=((0x00000000, 0x10000), (0x00010000, 0x10000)),
+    gic_reg=(
+        (0x00000000, 0x10000),  # GICD, both versions
+        (0x00010000, 0x10000),  # GICC, gic-version=2
+        (0x000A0000, 0xF60000),  # GICR, gic-version=3
+    ),
     gic_compatible="arm,cortex-a15-gic",
     timebase_hz=62_500_000,
     # QEMU's tree: `pl011@9000000` with `interrupts = <0x00 0x01 0x04>`.
     uart_spi=1,
+    # QEMU's tree (11.1, `-M virt,gic-version=2,dumpdtb=... -cpu cortex-a76 -smp 4`):
+    # `cpu@0` to `cpu@3` (`arm,cortex-a76`) with `reg` 0 to 3, the core number in
+    # Affinity0, `enable-method` `psci`; `/psci` with `method = "hvc"` and
+    # `cpu_on = <0xc4000003>`: the guest runs at EL1 and QEMU answers PSCI itself.
+    cpu_mpidrs=(0, 1, 2, 3),
+    psci_method="hvc",
+    # QEMU 11.1's own tree, dumped on 2026-12-13 with 4 GiB of RAM, at gic-version=2 under TCG
+    # and at gic-version=3 with -accel hvf -cpu host, the same at both: a PCIe host
+    # `compatible = "pci-host-ecam-generic"`, the ECAM at 0x40_1000_0000 (0x1000_0000 bytes,
+    # buses 0 to 255, 1 MiB each), the 32-bit memory window at CPU address = bus address
+    # 0x1000_0000 (0x2eff_0000 bytes), `dma-coherent`, and an `interrupt-map` that gives INTA to
+    # INTD of slot 0 the SPIs 3, 4, 5 and 6, level, with the standard swizzle.  No firmware
+    # assigns the BARs: the kernel does (iokit/Kernel/arm/dtv_pcie_ecam.c).
+    pcie_ecam=(0x40_1000_0000, 0x1000_0000),
+    pcie_mem32=(0x1000_0000, 0x2EFF_0000),
+    pcie_intx_spis=(3, 4, 5, 6),
 )
 
 BOARDS = {"pi5": PI5, "virt": QEMU_VIRT}
@@ -409,7 +498,7 @@ def build_adt(
     board: Board,
     dram_base: int = 0x03000000,
     dram_size: int = 0x0FE000000,
-    cmdline: str = "debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress",
+    cmdline: str = "debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress",
     timebase: int | None = None,
     ramdisk: tuple[int, int] | None = None,
     reserved_ranges: bool = False,
@@ -424,9 +513,9 @@ def build_adt(
     ``reserved_ranges`` adds ``/chosen/reserved-ranges``, empty: the bootloader
     fills it (see RESERVED_RANGES_MAX). The tree is as before without it.
 
-    ``no_effaceable_storage`` adds ``/defaults/no-effaceable-storage``, the property
-    ios-sweet carries with a system keybag of ours on the root (NO_EFFACEABLE_STORAGE). The
-    tree is as before without it.
+    ``no_effaceable_storage`` adds ``/defaults/no-effaceable-storage``, the property of a
+    device without effaceable storage (NO_EFFACEABLE_STORAGE). The tree is as before without
+    it.
 
     ``machine_identifier`` adds ``/chosen/unique-chip-id`` and ``/chosen/chip-id``, the two
     properties XNU derives IOPlatformUUID from (MACHINE_UNIQUE_CHIP_ID, MACHINE_CHIP_ID).
@@ -482,16 +571,36 @@ def build_adt(
         base, size = ramdisk
         memory_map.prop("RAMDisk", u64(base) + u64(size))
 
+    # /cpus: one node per core of the board, the boot CPU first (CPU_COMPATIBLE).
     cpus = root.child("cpus")
-    cpu0 = cpus.child("cpu0")
-    cpu0.prop("state", "running")
-    cpu0.prop("reg", u32(0))
-    cpu0.prop("timebase-frequency", u32(timebase))
-    cpu0.prop("bus-frequency", u32(100_000_000))
-    cpu0.prop("memory-frequency", u32(400_000_000))
-    cpu0.prop("peripheral-frequency", u32(100_000_000))
-    cpu0.prop("fixed-frequency", u32(timebase))
-    cpu0.prop("clock-frequency", u32(2_400_000_000))
+    cpus.prop("#address-cells", u32(1))
+    cpus.prop("#size-cells", u32(0))
+    for index, mpidr in enumerate(board.cpu_mpidrs):
+        cpu = cpus.child(f"cpu{index}")
+        cpu.prop("device_type", "cpu")
+        cpu.prop("compatible", CPU_COMPATIBLE)
+        # The boot CPU is the one "running" (ml_is_boot_cpu()); the others wait
+        # for CPU_ON.  The loader keeps the boot CPU at MPIDR 0.
+        cpu.prop("state", "running" if index == 0 else "stopped")
+        cpu.prop("reg", u32(mpidr))
+        cpu.prop("cpu-id", u32(index))
+        cpu.prop("enable-method", "psci")
+        # One cluster of the CPUs of one kind: without these two, XNU takes the
+        # cluster from Affinity1, the core number on the Pi 5.
+        cpu.prop("die-cluster-id", u32(0))
+        cpu.prop("cluster-core-id", u32(index))
+        cpu.prop("timebase-frequency", u32(timebase))
+        cpu.prop("bus-frequency", u32(100_000_000))
+        cpu.prop("memory-frequency", u32(400_000_000))
+        cpu.prop("peripheral-frequency", u32(100_000_000))
+        cpu.prop("fixed-frequency", u32(timebase))
+        cpu.prop("clock-frequency", u32(2_400_000_000))
+
+    # /psci: the conduit the kernel starts the other cores through (DtvCPU, in
+    # iokit/Kernel/arm/DtvCPU.cpp), as the node of the machine's tree.
+    psci = root.child("psci")
+    psci.prop("compatible", PSCI_COMPATIBLE)
+    psci.prop("method", board.psci_method)
 
     arm_io = root.child("arm-io")
     arm_io.prop("device_type", "soc")
@@ -530,6 +639,48 @@ def build_adt(
         sdio1.prop("interrupt-parent", u32(2))
         sdio1.prop("interrupts", u32(0) + u32(board.sdio1_spi) + u32(4))
 
+    # The V3D 7.1 GPU interrupts (hub first, then core 0), on a machine that
+    # carries them: shared interrupts, active at the high level.
+    if board.gpu_hub_spi and board.gpu_core_spi:
+        gpu = arm_io.child("gpu")
+        gpu.prop("compatible", "brcm,2712-v3d")
+        gpu.prop("interrupt-parent", u32(2))
+        gpu.prop(
+            "interrupts",
+            u32(0) + u32(board.gpu_hub_spi) + u32(4) + u32(0) + u32(board.gpu_core_spi) + u32(4),
+        )
+
+    # The PCIe host with a generic ECAM, on a machine that has one: its windows as absolute
+    # physical addresses (64-bit words, not offsets into /arm-io), and INTA to INTD of slot 0
+    # as the GPU's interrupts are written, INTA first: shared, active at the high level.
+    if board.pcie_ecam is not None and board.pcie_mem32 is not None and board.pcie_intx_spis:
+        pcie = arm_io.child("pcie")
+        pcie.prop("compatible", "pci-host-ecam-generic")
+        pcie.prop("ecam-base", u64(board.pcie_ecam[0]))
+        pcie.prop("ecam-size", u64(board.pcie_ecam[1]))
+        pcie.prop("mem32-base", u64(board.pcie_mem32[0]))
+        pcie.prop("mem32-size", u64(board.pcie_mem32[1]))
+        pcie.prop("interrupt-parent", u32(2))
+        pcie.prop(
+            "interrupts", b"".join(u32(0) + u32(spi) + u32(4) for spi in board.pcie_intx_spis)
+        )
+
+    # Broadcom BCM2712 PCIe root complex (`pcie2`, to RP1) and its MSI-X controller (`mip0`),
+    # on a machine that carries them (Pi 5 only; QEMU virt is unchanged).
+    if board.pcie_brcm_reg is not None:
+        pcie2 = arm_io.child("pcie2")
+        pcie2.prop("compatible", "brcm,bcm2712-pcie")
+        pcie2.prop("reg-base", u64(board.pcie_brcm_reg[0]))
+        pcie2.prop("reg-size", u64(board.pcie_brcm_reg[1]))
+        # Placeholder patched at boot from the firmware FDT's ethernet0 local-mac-address.
+        pcie2.prop("local-mac-address", bytes(6))
+        if board.pcie_mip_reg is not None:
+            pcie2.prop("mip-base", u64(board.pcie_mip_reg[0]))
+            pcie2.prop("mip-size", u64(board.pcie_mip_reg[1]))
+            pcie2.prop("mip-msi-addr", u64(board.pcie_mip_msi_addr))
+            pcie2.prop("mip-spi-base", u32(board.pcie_mip_spi_base))
+            pcie2.prop("mip-spi-count", u32(board.pcie_mip_spi_count))
+
     display = arm_io.child("disp0")
     display.prop("device_type", "display-subsystem")
     display.prop("compatible", DISPLAY_COMPATIBLE)
@@ -545,7 +696,7 @@ def build_adt(
 def pi5_adt(
     dram_base: int = 0x03000000,
     dram_size: int = 0x0FE000000,
-    cmdline: str = "debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress",
+    cmdline: str = "debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress",
     timebase: int = PI5.timebase_hz,
     ramdisk: tuple[int, int] | None = None,
 ) -> bytes:
@@ -563,7 +714,7 @@ def pi5_adt(
 def virt_adt(
     dram_base: int = 0x43000000,
     dram_size: int = 0x7D000000,
-    cmdline: str = "debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress",
+    cmdline: str = "debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress",
     timebase: int = QEMU_VIRT.timebase_hz,
     ramdisk: tuple[int, int] | None = None,
 ) -> bytes:
@@ -573,6 +724,11 @@ def virt_adt(
     ``0x40000000``, the kernel at the ``--phys-base 0x43000000`` the packer
     needs on this machine.  The bootloader replaces them from the device tree
     QEMU hands out.
+
+    ``/arm-io/pcie`` names the machine's PCIe host, from QEMU 11.1's own tree,
+    dumped on 2026-12-13: ECAM at 0x40_1000_0000 (0x1000_0000 bytes), the 32-bit
+    memory window at 0x1000_0000 (0x2eff_0000 bytes), INTA to INTD of slot 0 at
+    the SPIs 3 to 6 (QEMU_VIRT).
     """
     return build_adt(
         QEMU_VIRT,
@@ -588,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build an Apple-format device tree for XNU")
     parser.add_argument("--board", choices=sorted(BOARDS), default="pi5", help="machine")
     parser.add_argument("--out", type=Path, help="default: build/<board>.adt")
-    parser.add_argument("--cmdline", default="debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress")
+    parser.add_argument("--cmdline", default="debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress")
     parser.add_argument("--dram-base", type=lambda x: int(x, 0), default=0x03000000)
     parser.add_argument("--dram-size", type=lambda x: int(x, 0), default=0x0FE000000)
     parser.add_argument("--ramdisk-base", type=lambda x: int(x, 0), default=None)

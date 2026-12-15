@@ -32,6 +32,15 @@ int dtvdrm_get_version(int fd, uint32_t *version_out);
 /* Query DTV_V3D_SEL_OPEN_FB from the kernel driver. Returns 0 or -1 on error. */
 int dtvdrm_open_fb(int fd, struct dtv_v3d_fb *fb_out);
 
+/*
+ * The size in bytes of a BO of this connection: created (DRM_IOCTL_V3D_CREATE_BO), the
+ * framebuffer (DRM_IOCTL_GEM_OPEN) or an imported surface (drmPrimeFDToHandle(), whose
+ * "fd" is an IOSurface ID and cannot be measured with lseek()). Makes no kernel call.
+ * Returns 0, or -1 with errno EINVAL (no size_out), EBADF (unknown fd) or ENOENT (a handle
+ * the connection does not hold).
+ */
+int dtvdrm_bo_size(int fd, uint32_t handle, uint64_t *size_out);
+
 /* Map a BO previously prepared with DRM_IOCTL_V3D_MMAP_BO. Returns MAP_FAILED on error. */
 void *dtvdrm_mmap(int fd, size_t size, uint64_t offset_token);
 

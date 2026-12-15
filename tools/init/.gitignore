@@ -16,3 +16,6 @@ root-hfs.img
 dtv-page
 dtv-page.map
 dtv-shim-mount
+dtv-trap
+dtv-sysctl
+dtv-nettest

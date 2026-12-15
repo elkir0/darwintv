@@ -35,7 +35,7 @@ dtv-init: init.c dtv_start.S
 
 # The programs of the image: each its own source, the runtime of dtv.c, the entry
 # point of dtv_start.S.
-PROGRAMS = launchd dtv-echo dtv-fork dtv-exec dtv-page dtv-pipe dtv-pthread dtv-sh
+PROGRAMS = launchd dtv-echo dtv-fork dtv-exec dtv-page dtv-pipe dtv-pthread dtv-sh dtv-trap dtv-sysctl dtv-nettest
 
 $(PROGRAMS): dtv.h dtv.c dtv_start.S
 	$(CC) $(CFLAGS) -Wl,-e,_start $(LDFLAGS) -o $@ $(filter %.c %.S, $^)
@@ -48,6 +48,14 @@ dtv-page: page.c
 dtv-pipe: pipe.c
 dtv-pthread: pthread.c dtv_pthread.c dtv_pthread.S dtv_pthread.h
 dtv-sh: sh.c
+dtv-nettest: nettest.c
+# dtv-trap executes the RCpc accesses (ldapur/stlur, FEAT_LRCPC2, ARMv8.4), which the
+# default target of the SDK's clang does not assemble: -march=armv8.4-a is for that
+# instruction class only, and the program uses no atomics or vector code of it.
+dtv-trap: CFLAGS += -march=armv8.4-a
+dtv-trap: trap.c
+# The counters of the kernel (dtv.disk.*), for the estimate of a card's boot.
+dtv-sysctl: sysctl.c
 
 # The program that answers the boot task of launchd on a root of tvOS (Q70):
 # scripts/tvosroot-mount-shim.sh installs it as /sbin/mount.  It is not in the
@@ -81,7 +89,7 @@ $(ROOTFS).tree: dtv-init $(PROGRAMS)
 	rm -rf $(ROOTFS)
 	mkdir $(ROOTFS) $(ROOTFS)/sbin $(ROOTFS)/bin $(ROOTFS)/dev $(ROOTFS)/etc $(ROOTFS)/tmp
 	cp launchd $(ROOTFS)/sbin/launchd
-	cp dtv-init dtv-echo dtv-fork dtv-exec dtv-page dtv-pipe dtv-pthread dtv-sh \
+	cp dtv-init dtv-echo dtv-fork dtv-exec dtv-page dtv-pipe dtv-pthread dtv-sh dtv-nettest \
 		$(ROOTFS)/bin
 	touch $@
 

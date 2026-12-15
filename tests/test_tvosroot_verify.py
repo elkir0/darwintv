@@ -268,3 +268,30 @@ def test_main_says_a_tree_it_cannot_read(
     assert main([str(source), str(tmp_path / "nowhere")]) == 2
 
     assert "tools.tvosroot.tvosroot_verify:" in capsys.readouterr().err
+
+
+def test_audio_excludes_keep_uisounds_and_drop_plugins_tunings_midi(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    image = tmp_path / "img"
+    _file(source, "System/Library/Audio/UISounds/focus_change_app_icon.caf")
+    _file(source, "System/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin")
+    _file(source, "System/Library/Audio/MIDI Drivers/driver.plugin")
+    _file(source, "System/Library/Audio/Tunings/default.bin")
+    _file(image, "System/Library/Audio/UISounds/focus_change_app_icon.caf")
+
+    rules = Rules(
+        excludes=(
+            "/System/Library/Audio/MIDI Drivers/",
+            "/System/Library/Audio/Plug-Ins/",
+            "/System/Library/Audio/Tunings/",
+        )
+    )
+    report = verify(Tree(source), Tree(image), rules)
+    assert report.ok is True
+    assert report.lines == []
+
+    # Removing UISounds must be reported as missing, not excluded (L34).
+    (image / "System/Library/Audio/UISounds/focus_change_app_icon.caf").unlink()
+    missing = verify(Tree(source), Tree(image), rules)
+    assert missing.ok is False
+    assert any("focus_change_app_icon.caf" in line and "missing" in line for line in missing.lines)

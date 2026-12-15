@@ -102,15 +102,14 @@ MESA_COMMON_OPTS=(
 	-Dvalgrind=disabled
 	-Dlibunwind=disabled
 	-Dzstd=disabled
-	-Dzlib=disabled
-	-Dexpat=disabled
+	-Dzlib=enabled
+	-Dexpat=enabled
 	-Dxmlconfig=disabled
 	-Dshader-cache=disabled
 	-Dlmsensors=disabled
 	-Ddisplay-info=disabled
 	-Dallow-kcmp=disabled
 	-Dbuild-tests=false
-	-Dtools=[]
 	-Dvideo-codecs=[]
 	-Dgallium-va=disabled
 	-Dgallium-rusticl=false
@@ -169,6 +168,7 @@ objcpp = '$clangxx'
 ar = '$ar'
 strip = '$strip'
 pkg-config = 'false'
+cmake = 'false'
 
 [built-in options]
 c_args = ['-isysroot', '$sdk']
@@ -187,28 +187,38 @@ EOF
 	local meson_opts=(
 		--native-file "$native_file"
 		"${MESA_COMMON_OPTS[@]}"
+		-Dtools=dtv-clif
 		-Dgallium-drivers=softpipe
 	)
 
 	echo "==> Configuring Mesa (host macOS softpipe) in $mesa_build"
 	if [ -f "$mesa_build/build.ninja" ]; then
-		"$MESON" setup --reconfigure --clearcache "$mesa_build" "$MESA_SRC" "${meson_opts[@]}"
+		if ! "$MESON" setup --reconfigure --clearcache "$mesa_build" "$MESA_SRC" "${meson_opts[@]}"; then
+			rm -rf "$mesa_build"
+			"$MESON" setup "$mesa_build" "$MESA_SRC" "${meson_opts[@]}"
+		fi
 	else
 		"$MESON" setup "$mesa_build" "$MESA_SRC" "${meson_opts[@]}"
 	fi
 
-	echo "==> Building host libdtv-air.dylib and air_metal_test"
+	echo "==> Building host libdtv-air.dylib, air_metal_test and dtv-clif"
 	"$NINJA" -C "$mesa_build" \
 		src/gallium/libdtv-air.dylib \
-		src/gallium/air_metal_test
+		src/gallium/air_metal_test \
+		src/broadcom/dtv-clif
 
 	cp "$mesa_build/src/gallium/libdtv-air.dylib" "$HOST_OUT_DIR/libdtv-air.dylib"
 	cp "$mesa_build/src/gallium/air_metal_test" "$HOST_OUT_DIR/air_metal_test"
-	codesign -f -s - "$HOST_OUT_DIR/libdtv-air.dylib" "$HOST_OUT_DIR/air_metal_test"
+	cp "$mesa_build/src/broadcom/dtv-clif" "$HOST_OUT_DIR/dtv-clif"
+	codesign -f -s - \
+		"$HOST_OUT_DIR/libdtv-air.dylib" \
+		"$HOST_OUT_DIR/air_metal_test" \
+		"$HOST_OUT_DIR/dtv-clif"
 
 	echo "==> Produced (host):"
 	echo "    $HOST_OUT_DIR/libdtv-air.dylib"
 	echo "    $HOST_OUT_DIR/air_metal_test"
+	echo "    $HOST_OUT_DIR/dtv-clif"
 }
 
 build_tvos() {
@@ -288,6 +298,7 @@ objcpp = '$clangxx'
 ar = '$ar'
 strip = '$strip'
 pkg-config = '$PKG_CONFIG'
+cmake = 'false'
 
 [built-in options]
 c_args = ['-isysroot', '$sdk', '-arch', 'arm64', '-mtvos-version-min=16.0', '-Werror=unguarded-availability-new']
@@ -313,12 +324,16 @@ EOF
 	local meson_opts=(
 		--cross-file "$cross_file"
 		"${MESA_COMMON_OPTS[@]}"
+		-Dtools=[]
 		"-Dgallium-drivers=v3d,softpipe"
 	)
 
 	echo "==> Configuring Mesa (tvOS arm64 v3d+softpipe) in $mesa_build"
 	if [ -f "$mesa_build/build.ninja" ]; then
-		"$MESON" setup --reconfigure --clearcache "$mesa_build" "$MESA_SRC" "${meson_opts[@]}"
+		if ! "$MESON" setup --reconfigure --clearcache "$mesa_build" "$MESA_SRC" "${meson_opts[@]}"; then
+			rm -rf "$mesa_build"
+			"$MESON" setup "$mesa_build" "$MESA_SRC" "${meson_opts[@]}"
+		fi
 	else
 		"$MESON" setup "$mesa_build" "$MESA_SRC" "${meson_opts[@]}"
 	fi
@@ -402,6 +417,8 @@ EOF
 		-F"$stubs_dir" \
 		"$clear_obj" \
 		"${mesa_libs[@]}" \
+		-lexpat \
+		-lz \
 		-framework IOKit \
 		-framework CoreFoundation \
 		-o "$clear_bin"

@@ -208,6 +208,7 @@ struct fake_gpu {
 	uint32_t bin_delay_polls;
 	bool     bin_hang;
 	uint32_t bin_oom_remaining;
+	uint32_t bin_oom_delay_polls;
 	bool     bin_waiting_oom;
 	bool     bin_mmu_fault;
 	uint32_t fault_hub_bits;
@@ -219,6 +220,37 @@ struct fake_gpu {
 	uint32_t render_delay_polls;
 	bool     render_hang;
 	bool     render_mmu_fault;
+
+	/* --- TFU state --- */
+	uint32_t tfu_cs;
+	uint32_t tfu_su;
+	uint32_t tfu_icfg;
+	uint32_t tfu_iia;
+	uint32_t tfu_ica;
+	uint32_t tfu_iis;
+	uint32_t tfu_iua;
+	uint32_t tfu_ioc;
+	uint32_t tfu_ioa;
+	uint32_t tfu_ios;
+	uint32_t tfu_coef[4];
+	bool     tfu_running;
+	uint32_t tfu_polls_left;
+	uint32_t tfu_delay_polls;
+	bool     tfu_hang;
+	uint32_t tfu_rst_polls;
+	uint32_t tfu_rst_count;
+
+	/* --- IRQ wait simulation --- */
+	struct dtv_v3d_hw *hw;
+	bool     wait_prepared;
+	uint32_t wait_timeout_us;
+	uint32_t wait_prepare_count;
+	uint32_t wait_block_count;
+	uint32_t wait_cancel_count;
+	uint32_t wait_protocol_errors;
+	uint32_t wait_block_core_unmasked[16];
+	uint32_t wait_block_hub_unmasked[16];
+	uint32_t wait_block_recorded;
 };
 
 static void
@@ -290,6 +322,7 @@ fake_gpu_init(struct fake_gpu *fg)
 
 	fg->bin_delay_polls = 3u;
 	fg->render_delay_polls = 3u;
+	fg->tfu_delay_polls = 2u;
 }
 
 static struct fake_alloc *
@@ -507,6 +540,45 @@ fake_read32(void *ctx, uintptr_t base, uint32_t off)
 				}
 			}
 			return fg->mmu_ctl;
+		case DTV_V3D_TFU_CS:
+			if ((fg->tfu_cs & DTV_V3D_TFU_CS_TFURST) != 0u) {
+				if (fg->tfu_rst_polls > 0u) {
+					fg->tfu_rst_polls--;
+				} else {
+					fg->tfu_cs &= ~DTV_V3D_TFU_CS_TFURST;
+				}
+			}
+			if (fg->tfu_running && !fg->tfu_hang) {
+				if (fg->tfu_polls_left > 0u) {
+					fg->tfu_polls_left--;
+				} else {
+					uint32_t cvtct = (fg->tfu_cs & DTV_V3D_TFU_CS_CVTCT_MASK) >>
+					    DTV_V3D_TFU_CS_CVTCT_SHIFT;
+					cvtct = (cvtct + 1u) & 0xffu;
+					fg->tfu_cs = (fg->tfu_cs &
+					    ~(DTV_V3D_TFU_CS_CVTCT_MASK | DTV_V3D_TFU_CS_BUSY)) |
+					    (cvtct << DTV_V3D_TFU_CS_CVTCT_SHIFT);
+					fg->tfu_running = false;
+					if ((fg->tfu_icfg & DTV_V3D_TFU_ICFG_IOC) != 0u) {
+						fg->hub_int_sts |= DTV_V3D_HUB_IRQ_TFUC;
+						fake_update_gic(fg);
+					}
+				}
+			}
+			return fg->tfu_cs;
+		case DTV_V3D_TFU_SU:          return fg->tfu_su;
+		case DTV_V3D_TFU_ICFG:        return fg->tfu_icfg;
+		case DTV_V3D_TFU_IIA:         return fg->tfu_iia;
+		case DTV_V3D_TFU_ICA:         return fg->tfu_ica;
+		case DTV_V3D_TFU_IIS:         return fg->tfu_iis;
+		case DTV_V3D_TFU_IUA:         return fg->tfu_iua;
+		case DTV_V3D_TFU_IOC:         return fg->tfu_ioc;
+		case DTV_V3D_TFU_IOA:         return fg->tfu_ioa;
+		case DTV_V3D_TFU_IOS:         return fg->tfu_ios;
+		case DTV_V3D_TFU_COEF0:       return fg->tfu_coef[0];
+		case DTV_V3D_TFU_COEF1:       return fg->tfu_coef[1];
+		case DTV_V3D_TFU_COEF2:       return fg->tfu_coef[2];
+		case DTV_V3D_TFU_COEF3:       return fg->tfu_coef[3];
 		default:
 			return 0u;
 		}
@@ -545,10 +617,14 @@ fake_read32(void *ctx, uintptr_t base, uint32_t off)
 					fake_update_gic(fg);
 				} else if (!fg->bin_hang && !fg->bin_waiting_oom) {
 					if (fg->bin_oom_remaining > 0u) {
-						fg->bin_oom_remaining--;
-						fg->bin_waiting_oom = true;
-						fg->core_int_sts |= DTV_V3D_CORE_IRQ_OUTOMEM;
-						fake_update_gic(fg);
+						if (fg->bin_oom_delay_polls > 0u) {
+							fg->bin_oom_delay_polls--;
+						} else {
+							fg->bin_oom_remaining--;
+							fg->bin_waiting_oom = true;
+							fg->core_int_sts |= DTV_V3D_CORE_IRQ_OUTOMEM;
+							fake_update_gic(fg);
+						}
 					} else if (fg->bin_polls_left > 0u) {
 						fg->bin_polls_left--;
 					} else {
@@ -710,6 +786,33 @@ fake_write32(void *ctx, uintptr_t base, uint32_t off, uint32_t val)
 				}
 				fg->mmu_ctl = val;
 			}
+			break;
+		case DTV_V3D_TFU_CS:
+			if ((val & DTV_V3D_TFU_CS_TFURST) != 0u) {
+				fg->tfu_cs = (fg->tfu_cs & ~DTV_V3D_TFU_CS_BUSY) |
+				    DTV_V3D_TFU_CS_TFURST;
+				fg->tfu_running = false;
+				fg->tfu_rst_polls = 1u;
+				fg->tfu_rst_count++;
+			}
+			break;
+		case DTV_V3D_TFU_SU:    fg->tfu_su = val; break;
+		case DTV_V3D_TFU_IIA:   fg->tfu_iia = val; break;
+		case DTV_V3D_TFU_ICA:   fg->tfu_ica = val; break;
+		case DTV_V3D_TFU_IIS:   fg->tfu_iis = val; break;
+		case DTV_V3D_TFU_IUA:   fg->tfu_iua = val; break;
+		case DTV_V3D_TFU_IOC:   fg->tfu_ioc = val; break;
+		case DTV_V3D_TFU_IOA:   fg->tfu_ioa = val; break;
+		case DTV_V3D_TFU_IOS:   fg->tfu_ios = val; break;
+		case DTV_V3D_TFU_COEF0: fg->tfu_coef[0] = val; break;
+		case DTV_V3D_TFU_COEF1: fg->tfu_coef[1] = val; break;
+		case DTV_V3D_TFU_COEF2: fg->tfu_coef[2] = val; break;
+		case DTV_V3D_TFU_COEF3: fg->tfu_coef[3] = val; break;
+		case DTV_V3D_TFU_ICFG:
+			fg->tfu_icfg = val;
+			fg->tfu_running = true;
+			fg->tfu_polls_left = fg->tfu_delay_polls;
+			fg->tfu_cs |= DTV_V3D_TFU_CS_BUSY;
 			break;
 		default:
 			break;
@@ -911,6 +1014,118 @@ fake_barrier(void *ctx)
 	(void)ctx;
 }
 
+static void
+fake_wait_prepare(void *ctx, uint32_t timeout_us)
+{
+	struct fake_gpu *fg = (struct fake_gpu *)ctx;
+	if (fg->wait_prepared) {
+		fg->wait_protocol_errors++;
+	}
+	fg->wait_prepared = true;
+	fg->wait_timeout_us = timeout_us;
+	fg->wait_prepare_count++;
+}
+
+static void
+fake_wait_cancel(void *ctx)
+{
+	struct fake_gpu *fg = (struct fake_gpu *)ctx;
+	if (!fg->wait_prepared) {
+		fg->wait_protocol_errors++;
+	}
+	fg->wait_prepared = false;
+	fg->wait_cancel_count++;
+}
+
+static bool
+fake_wait_block(void *ctx)
+{
+	struct fake_gpu *fg = (struct fake_gpu *)ctx;
+	uint32_t core_unmasked = ~fg->core_int_msk;
+	uint32_t hub_unmasked = ~fg->hub_int_msk;
+
+	if (!fg->wait_prepared) {
+		fg->wait_protocol_errors++;
+	}
+	fg->wait_prepared = false;
+	fg->wait_block_count++;
+	if (fg->wait_block_recorded < 16u) {
+		fg->wait_block_core_unmasked[fg->wait_block_recorded] = core_unmasked;
+		fg->wait_block_hub_unmasked[fg->wait_block_recorded] = hub_unmasked;
+		fg->wait_block_recorded++;
+	}
+
+	/* Advance active non-hanging GPU work so it raises its status bit. */
+	if (fg->bin_running) {
+		if (fg->bin_mmu_fault) {
+			fg->bin_running = false;
+			fg->hub_int_sts |= fg->fault_hub_bits;
+			fg->mmu_vio_id = fg->fault_vio_id;
+			fg->mmu_vio_addr = fg->fault_vio_addr_raw;
+			fake_update_gic(fg);
+		} else if (!fg->bin_hang && !fg->bin_waiting_oom) {
+			if (fg->bin_oom_remaining > 0u) {
+				fg->bin_oom_remaining--;
+				fg->bin_oom_delay_polls = 0u;
+				fg->bin_waiting_oom = true;
+				fg->core_int_sts |= DTV_V3D_CORE_IRQ_OUTOMEM;
+				fake_update_gic(fg);
+			} else {
+				fg->bin_running = false;
+				fg->bin_polls_left = 0u;
+				fg->ct0ca = fg->ct0ea;
+				fg->bfc++;
+				fg->core_int_sts |= DTV_V3D_CORE_IRQ_FLDONE;
+				fake_update_gic(fg);
+			}
+		}
+	}
+	if (fg->render_running) {
+		if (fg->render_mmu_fault) {
+			fg->render_running = false;
+			fg->hub_int_sts |= fg->fault_hub_bits;
+			fg->mmu_vio_id = fg->fault_vio_id;
+			fg->mmu_vio_addr = fg->fault_vio_addr_raw;
+			fake_update_gic(fg);
+		} else if (!fg->render_hang) {
+			fg->render_running = false;
+			fg->render_polls_left = 0u;
+			fg->ct1ca = fg->ct1ea;
+			fg->rfc++;
+			fg->core_int_sts |= DTV_V3D_CORE_IRQ_FRDONE;
+			fake_update_gic(fg);
+		}
+	}
+	if (fg->tfu_running && !fg->tfu_hang) {
+		uint32_t cvtct = (fg->tfu_cs & DTV_V3D_TFU_CS_CVTCT_MASK) >>
+		    DTV_V3D_TFU_CS_CVTCT_SHIFT;
+		cvtct = (cvtct + 1u) & 0xffu;
+		fg->tfu_cs = (fg->tfu_cs &
+		    ~(DTV_V3D_TFU_CS_CVTCT_MASK | DTV_V3D_TFU_CS_BUSY)) |
+		    (cvtct << DTV_V3D_TFU_CS_CVTCT_SHIFT);
+		fg->tfu_running = false;
+		fg->tfu_polls_left = 0u;
+		if ((fg->tfu_icfg & DTV_V3D_TFU_ICFG_IOC) != 0u) {
+			fg->hub_int_sts |= DTV_V3D_HUB_IRQ_TFUC;
+			fake_update_gic(fg);
+		}
+	}
+
+	/* Deliver the interrupt if an unmasked status bit is now pending. */
+	if ((((fg->core_int_sts & ~fg->core_int_msk) != 0u) ||
+	     ((fg->hub_int_sts & ~fg->hub_int_msk) != 0u)) &&
+	    fg->hw != NULL) {
+		fg->now_us += 50ULL;
+		if (dtv_v3d_hw_irq(fg->hw) != 0u) {
+			return true;
+		}
+	}
+
+	/* Otherwise the safety timeout expired. */
+	fg->now_us += (uint64_t)fg->wait_timeout_us;
+	return false;
+}
+
 static const struct dtv_v3d_ops g_fake_ops = {
 	.read32       = fake_read32,
 	.write32      = fake_write32,
@@ -920,6 +1135,23 @@ static const struct dtv_v3d_ops g_fake_ops = {
 	.free_contig  = fake_free_contig,
 	.log          = fake_log,
 	.barrier      = fake_barrier,
+	.wait_prepare = NULL,
+	.wait_block   = NULL,
+	.wait_cancel  = NULL,
+};
+
+static const struct dtv_v3d_ops g_fake_irq_ops = {
+	.read32       = fake_read32,
+	.write32      = fake_write32,
+	.delay_us     = fake_delay_us,
+	.now_us       = fake_now_us,
+	.alloc_contig = fake_alloc_contig,
+	.free_contig  = fake_free_contig,
+	.log          = fake_log,
+	.barrier      = fake_barrier,
+	.wait_prepare = fake_wait_prepare,
+	.wait_block   = fake_wait_block,
+	.wait_cancel  = fake_wait_cancel,
 };
 
 static const struct dtv_v3d_bases g_fake_bases = {
@@ -1571,6 +1803,417 @@ test_q57(void)
 	check(fg.live_allocs == 0u, "Q57 test: stop frees all allocations");
 }
 
+/* --------------------------------------------------------------------------
+ * Scenario 8: TFU raster-to-raster copy (order, encodings, wrap, timeout, bad args)
+ * -------------------------------------------------------------------------- */
+static void
+test_tfu(void)
+{
+	struct fake_gpu fg;
+	struct dtv_v3d_hw hw;
+	int rc;
+
+	fake_gpu_init(&fg);
+	rc = dtv_v3d_hw_start(&hw, &g_fake_ops, &fg, &g_fake_bases);
+	check(rc == DTV_V3D_OK, "TFU test: start succeeds");
+
+	/* 8a: Happy path 1920x1080 copy, stride 7680, 0x00100000 -> 0x00900000. */
+	fg.event_count = 0u;
+	rc = dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u);
+	check(rc == DTV_V3D_OK, "TFU 1920x1080 copy returns OK");
+	check(fg.tfu_iia == 0x00100000u, "TFU IIA == 0x00100000");
+	check(fg.tfu_iis == 1920u, "TFU IIS == 1920");
+	check(fg.tfu_ica == 0u, "TFU ICA == 0");
+	check(fg.tfu_iua == 0u, "TFU IUA == 0");
+	check(fg.tfu_ioa == 0x00900000u, "TFU IOA == 0x00900000");
+	check(fg.tfu_ioc == 0x07800000u, "TFU IOC == 0x07800000");
+	check(fg.tfu_ios == 0x04380780u, "TFU IOS == 0x04380780");
+	check(fg.tfu_coef[0] == 0u && fg.tfu_coef[1] == 0u &&
+	    fg.tfu_coef[2] == 0u && fg.tfu_coef[3] == 0u,
+	    "TFU COEF0..3 == 0");
+	check(fg.tfu_icfg == 0x001d0001u, "TFU ICFG == 0x001d0001");
+	check((fg.hub_int_sts & DTV_V3D_HUB_IRQ_TFUC) == 0u, "TFU TFUC cleared after copy");
+	check(((fg.tfu_cs & DTV_V3D_TFU_CS_CVTCT_MASK) >> DTV_V3D_TFU_CS_CVTCT_SHIFT) == 1u,
+	    "TFU CVTCT advanced to 1");
+
+	/* Verify exact Linux write order: IIA, IIS, ICA, IUA, IOA, IOC, IOS, COEF0..3, ICFG, INT_CLR. */
+	const struct {
+		uint32_t reg;
+		uint32_t val;
+	} expected_seq[] = {
+		{ DTV_V3D_TFU_IIA,     0x00100000u },
+		{ DTV_V3D_TFU_IIS,     1920u },
+		{ DTV_V3D_TFU_ICA,     0u },
+		{ DTV_V3D_TFU_IUA,     0u },
+		{ DTV_V3D_TFU_IOA,     0x00900000u },
+		{ DTV_V3D_TFU_IOC,     0x07800000u },
+		{ DTV_V3D_TFU_IOS,     0x04380780u },
+		{ DTV_V3D_TFU_COEF0,   0u },
+		{ DTV_V3D_TFU_COEF1,   0u },
+		{ DTV_V3D_TFU_COEF2,   0u },
+		{ DTV_V3D_TFU_COEF3,   0u },
+		{ DTV_V3D_TFU_ICFG,    0x001d0001u },
+		{ DTV_V3D_HUB_INT_CLR, DTV_V3D_HUB_IRQ_TFUC },
+	};
+	bool order_ok = (fg.event_count == sizeof(expected_seq) / sizeof(expected_seq[0]));
+	for (uint32_t i = 0u; order_ok && i < fg.event_count; i++) {
+		if (fg.events[i].kind != EVT_HUB_WR ||
+		    fg.events[i].reg_or_tag != expected_seq[i].reg ||
+		    fg.events[i].val != expected_seq[i].val) {
+			order_ok = false;
+		}
+	}
+	check(order_ok, "TFU registers written in Linux's exact order with expected values");
+
+	/* 8b: CVTCT modulo-256 wraparound (255 -> 0). */
+	fg.tfu_cs = (fg.tfu_cs & ~DTV_V3D_TFU_CS_CVTCT_MASK) | (0xffu << DTV_V3D_TFU_CS_CVTCT_SHIFT);
+	rc = dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u);
+	check(rc == DTV_V3D_OK &&
+	    ((fg.tfu_cs & DTV_V3D_TFU_CS_CVTCT_MASK) >> DTV_V3D_TFU_CS_CVTCT_SHIFT) == 0u,
+	    "TFU CVTCT wraps modulo 256 (255 -> 0)");
+
+	/* 8c: Timeout path returns TIMEOUT, pulses TFURST, and waits for it to clear. */
+	fg.log_len = 0u;
+	fg.log_buf[0] = '\0';
+	fg.tfu_hang = true;
+	fg.tfu_rst_count = 0u;
+	uint64_t t_before = fg.now_us;
+	rc = dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u);
+	uint64_t elapsed = fg.now_us - t_before;
+	check(rc == DTV_V3D_ERR_TIMEOUT, "TFU hang returns TIMEOUT");
+	check(elapsed >= 100000ULL, "TFU hang waited at least 100 ms");
+	check(fg.tfu_rst_count == 1u, "TFU timeout pulsed TFURST");
+	check((fg.tfu_cs & DTV_V3D_TFU_CS_TFURST) == 0u, "TFU timeout waited for TFURST to clear");
+	check(strstr(fg.log_buf, "tfu timeout") != NULL, "TFU timeout logged");
+	fg.tfu_hang = false;
+
+	/* 8d: Bad arguments refused without any register access. */
+	fg.event_count = 0u;
+	uint32_t accesses_before = fg.v3d_access_count;
+
+	check(dtv_v3d_hw_tfu_copy(NULL, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU NULL hw -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0u, 7680u, 0x00900000u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU src_gpu == 0 -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU dst_gpu == 0 -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 0u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU width == 0 -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 0u) ==
+	    DTV_V3D_ERR_INVAL, "TFU height == 0 -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 65600u, 0x00900000u, 65600u, 16385u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU width > 16384 (14-bit IOS field) -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 16385u) ==
+	    DTV_V3D_ERR_INVAL, "TFU height > 16384 (14-bit IOS field) -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7676u, 0x00900000u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU src_stride < width*4 -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7676u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU dst_stride < width*4 -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7682u, 0x00900000u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU src_stride not multiple of 4 -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7682u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU dst_stride not multiple of 4 -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100020u, 7680u, 0x00900000u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU src_gpu not 64-byte aligned -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900004u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU dst_gpu not 64-byte aligned -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 65536u * 4u, 0x00900000u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU src_stride > 65535 pixels -> INVAL");
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 65536u * 4u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU dst_stride > 65535 pixels -> INVAL");
+
+	hw.ver = 42u;
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_UNSUPPORTED, "TFU on V3D < 7.1 -> UNSUPPORTED");
+	hw.ver = 71u;
+
+	hw.started = false;
+	check(dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u) ==
+	    DTV_V3D_ERR_INVAL, "TFU when not started -> INVAL");
+	hw.started = true;
+
+	check(fg.event_count == 0u && fg.v3d_access_count == accesses_before,
+	    "TFU bad arguments touched zero GPU registers");
+
+	dtv_v3d_hw_stop(&hw);
+	check(fg.live_allocs == 0u, "TFU test: stop frees all allocations");
+}
+
+/* --------------------------------------------------------------------------
+ * Scenario 9: Interrupt-driven waits vs polling equivalence
+ * -------------------------------------------------------------------------- */
+static void
+test_irq_mode(void)
+{
+	struct fake_gpu fg;
+	struct dtv_v3d_hw hw;
+	struct drm_v3d_submit_cl sub;
+	int rc;
+
+	/* 9a: Start in IRQ mode masks every core and hub interrupt source. */
+	fake_gpu_init(&fg);
+	fg.core_int_msk = 0u; /* pre-clear masks to verify start explicitly sets them */
+	fg.hub_int_msk = 0u;
+	fg.hw = &hw;
+	rc = dtv_v3d_hw_start(&hw, &g_fake_irq_ops, &fg, &g_fake_bases);
+	check(rc == DTV_V3D_OK, "IRQ test: start succeeds");
+	check(hw.irq_mode, "IRQ test: irq_mode is true when wait_* ops are present");
+	check((fg.core_int_msk & DTV_V3D_CORE_IRQS_V71) == DTV_V3D_CORE_IRQS_V71 &&
+	    fg.core_int_msk == ~0u,
+	    "IRQ test: start masks every core interrupt source");
+	check((fg.hub_int_msk & DTV_V3D_HUB_IRQS_V71) == DTV_V3D_HUB_IRQS_V71 &&
+	    fg.hub_int_msk == ~0u,
+	    "IRQ test: start masks every hub interrupt source");
+
+	/* 9b: dtv_v3d_hw_irq() masks only pending unmasked bits and leaves status. */
+	fg.core_int_sts = DTV_V3D_CORE_IRQ_FRDONE | DTV_V3D_CORE_IRQ_FLDONE;
+	fg.core_int_msk = ~(DTV_V3D_CORE_IRQ_FRDONE | DTV_V3D_CORE_IRQ_OUTOMEM);
+	fg.hub_int_sts = DTV_V3D_HUB_IRQ_TFUC | DTV_V3D_HUB_IRQ_MMU_PTI;
+	fg.hub_int_msk = ~DTV_V3D_HUB_IRQ_TFUC;
+	fake_update_gic(&fg);
+	uint32_t handled = dtv_v3d_hw_irq(&hw);
+	check(handled == (DTV_V3D_CORE_IRQ_FRDONE | DTV_V3D_HUB_IRQ_TFUC),
+	    "dtv_v3d_hw_irq returns pending unmasked bits");
+	check(fg.core_int_msk == ~DTV_V3D_CORE_IRQ_OUTOMEM,
+	    "dtv_v3d_hw_irq masks only pending unmasked core bit (FRDONE), leaving OUTOMEM unmasked");
+	check(fg.core_int_sts == (DTV_V3D_CORE_IRQ_FRDONE | DTV_V3D_CORE_IRQ_FLDONE),
+	    "dtv_v3d_hw_irq leaves core INT_STS untouched for the waiter");
+	check(fg.hub_int_msk == ~0u,
+	    "dtv_v3d_hw_irq masks pending unmasked hub bit (TFUC)");
+	check(fg.hub_int_sts == (DTV_V3D_HUB_IRQ_TFUC | DTV_V3D_HUB_IRQ_MMU_PTI),
+	    "dtv_v3d_hw_irq leaves hub INT_STS untouched for the waiter");
+	check(((fg.gicd_ispendr[281u / 32u] >> (281u % 32u)) & 1u) == 0u &&
+	    ((fg.gicd_ispendr[282u / 32u] >> (282u % 32u)) & 1u) == 0u,
+	    "dtv_v3d_hw_irq drops both level-sensitive GIC lines");
+	check(hw.irq_count == 1u, "dtv_v3d_hw_irq increments irq_count");
+	check(dtv_v3d_hw_irq(&hw) == 0u && hw.irq_count == 1u,
+	    "dtv_v3d_hw_irq returns 0 and does not count when nothing pending is unmasked");
+
+	/* Restore clean interrupt state before job runs. */
+	fg.core_int_sts = 0u;
+	fg.core_int_msk = ~0u;
+	fg.hub_int_sts = 0u;
+	fg.hub_int_msk = ~0u;
+	fake_update_gic(&fg);
+	hw.irq_count = 0u;
+
+	/* 9c: Render-only job unmasks exactly FRDONE before blocking. */
+	fg.wait_prepare_count = 0u;
+	fg.wait_block_count = 0u;
+	fg.wait_cancel_count = 0u;
+	fg.wait_block_recorded = 0u;
+	fg.render_delay_polls = 3u;
+	memset(&sub, 0, sizeof(sub));
+	sub.rcl_start = 0x00201000u;
+	sub.rcl_end   = 0x00201100u;
+	rc = dtv_v3d_hw_submit_cl(&hw, &sub);
+	check(rc == DTV_V3D_OK, "IRQ render-only job succeeds");
+	check(fg.wait_block_count == 1u && fg.wait_cancel_count == 0u,
+	    "IRQ render: blocked once, cancelled 0 times");
+	check(fg.wait_block_recorded == 1u &&
+	    fg.wait_block_core_unmasked[0] == DTV_V3D_CORE_IRQ_FRDONE &&
+	    fg.wait_block_hub_unmasked[0] == 0u,
+	    "IRQ render: unmasked exactly core FRDONE before blocking");
+	check(fg.core_int_msk == ~0u && fg.hub_int_msk == ~0u,
+	    "IRQ render: all interrupt sources masked again after completion");
+	check(hw.irq_count == 1u && hw.wait_woken == 1u && hw.wait_timeout == 0u,
+	    "IRQ render: counters record 1 irq, 1 woken, 0 timeout");
+
+	/* 9d: Bin with 1 OUTOMEM + render unmasks FLDONE|OUTOMEM for bin, FRDONE for render. */
+	fg.wait_prepare_count = 0u;
+	fg.wait_block_count = 0u;
+	fg.wait_cancel_count = 0u;
+	fg.wait_block_recorded = 0u;
+	fg.overflow_supply_count = 0u;
+	fg.bin_oom_remaining = 1u;
+	fg.bin_oom_delay_polls = 2u;
+	fg.bin_delay_polls = 2u;
+	fg.render_delay_polls = 3u;
+	memset(&sub, 0, sizeof(sub));
+	sub.bcl_start = 0x00202000u;
+	sub.bcl_end   = 0x00202100u;
+	sub.rcl_start = 0x00203000u;
+	sub.rcl_end   = 0x00203100u;
+	sub.qma       = 0x00300000u;
+	sub.qms       = 0x00040000u;
+	rc = dtv_v3d_hw_submit_cl(&hw, &sub);
+	check(rc == DTV_V3D_OK, "IRQ bin(1 OOM)+render job succeeds");
+	check(fg.overflow_supply_count == 1u, "IRQ bin(1 OOM): supplied 1 overflow BO");
+	check(fg.wait_block_count == 3u && fg.wait_block_recorded == 3u,
+	    "IRQ bin(1 OOM)+render: 3 waits (OOM, FLDONE, FRDONE)");
+	check(fg.wait_block_core_unmasked[0] == (DTV_V3D_CORE_IRQ_FLDONE | DTV_V3D_CORE_IRQ_OUTOMEM) &&
+	    fg.wait_block_hub_unmasked[0] == 0u &&
+	    fg.wait_block_core_unmasked[1] == (DTV_V3D_CORE_IRQ_FLDONE | DTV_V3D_CORE_IRQ_OUTOMEM) &&
+	    fg.wait_block_hub_unmasked[1] == 0u,
+	    "IRQ bin: unmasked exactly FLDONE|OUTOMEM before both bin waits");
+	check(fg.wait_block_core_unmasked[2] == DTV_V3D_CORE_IRQ_FRDONE &&
+	    fg.wait_block_hub_unmasked[2] == 0u,
+	    "IRQ bin+render: unmasked exactly FRDONE before render wait");
+	check(hw.irq_count == 4u && hw.wait_woken == 4u && hw.wait_timeout == 0u,
+	    "IRQ bin(1 OOM)+render: counters advanced to 4 irqs, 4 woken, 0 timeout");
+
+	/* 9e: TFU copy unmasks exactly hub TFUC before blocking. */
+	fg.wait_prepare_count = 0u;
+	fg.wait_block_count = 0u;
+	fg.wait_cancel_count = 0u;
+	fg.wait_block_recorded = 0u;
+	fg.tfu_delay_polls = 2u;
+	rc = dtv_v3d_hw_tfu_copy(&hw, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u);
+	check(rc == DTV_V3D_OK, "IRQ TFU copy succeeds");
+	check(fg.wait_block_count == 1u && fg.wait_block_recorded == 1u,
+	    "IRQ TFU: blocked once");
+	check(fg.wait_block_core_unmasked[0] == 0u &&
+	    fg.wait_block_hub_unmasked[0] == DTV_V3D_HUB_IRQ_TFUC,
+	    "IRQ TFU: unmasked exactly hub TFUC before blocking");
+	check(fg.core_int_msk == ~0u && fg.hub_int_msk == ~0u,
+	    "IRQ TFU: all interrupt sources masked again after completion");
+	check(hw.irq_count == 5u && hw.wait_woken == 5u && hw.wait_timeout == 0u,
+	    "IRQ TFU: counters advanced to 5 irqs, 5 woken, 0 timeout");
+
+	/* 9f: Wait whose bit arrives before wait_block is cancelled rather than blocked. */
+	fg.wait_prepare_count = 0u;
+	fg.wait_block_count = 0u;
+	fg.wait_cancel_count = 0u;
+	fg.render_delay_polls = 1u; /* initial read sees 0, re-read inside wait helper sees FRDONE */
+	memset(&sub, 0, sizeof(sub));
+	sub.rcl_start = 0x00204000u;
+	sub.rcl_end   = 0x00204100u;
+	rc = dtv_v3d_hw_submit_cl(&hw, &sub);
+	check(rc == DTV_V3D_OK, "IRQ already-set render succeeds");
+	check(fg.wait_prepare_count == 1u && fg.wait_cancel_count == 1u && fg.wait_block_count == 0u,
+	    "IRQ already-set: wait was prepared and cancelled rather than blocked");
+	check(fg.core_int_msk == ~0u && fg.hub_int_msk == ~0u,
+	    "IRQ already-set: interrupt sources masked again after cancel");
+	check(hw.irq_count == 5u && hw.wait_woken == 5u && hw.wait_timeout == 0u,
+	    "IRQ already-set: cancelled wait did not increment irq/woken/timeout");
+
+	/* 9g: Safety timeout counter increments on a hanging render. */
+	fg.render_hang = true;
+	uint64_t t_before = fg.now_us;
+	rc = dtv_v3d_hw_submit_cl(&hw, &sub);
+	uint64_t elapsed = fg.now_us - t_before;
+	check(rc == DTV_V3D_ERR_TIMEOUT, "IRQ render hang returns TIMEOUT");
+	check(elapsed >= (uint64_t)DTV_V3D_SUBMIT_TIMEOUT_MS * 1000ULL,
+	    "IRQ render hang waited full submit deadline");
+	check(hw.wait_timeout > 0u && hw.wait_woken == 5u && hw.irq_count == 5u,
+	    "IRQ render hang counted safety timeouts without spurious wakeups");
+	check(fg.core_int_msk == ~0u && fg.hub_int_msk == ~0u,
+	    "IRQ render hang: all interrupt sources masked after timeout");
+	check(fg.wait_protocol_errors == 0u, "IRQ test: zero wait prepare/block/cancel protocol errors");
+	fg.render_hang = false;
+	fg.render_running = false;
+
+	dtv_v3d_hw_stop(&hw);
+	check(fg.live_allocs == 0u, "IRQ test: stop frees all allocations");
+
+	/* 9h: Polling mode writes the exact same register sequence as before. */
+	struct fake_gpu fg_poll_a;
+	struct dtv_v3d_hw hw_poll_a;
+	fake_gpu_init(&fg_poll_a);
+	check(dtv_v3d_hw_start(&hw_poll_a, &g_fake_ops, &fg_poll_a, &g_fake_bases) == DTV_V3D_OK,
+	    "polling equivalence: NULL-ops start succeeds");
+	check(!hw_poll_a.irq_mode, "polling equivalence: NULL wait ops leaves irq_mode false");
+
+	/* Also start with IRQ ops and fall back to polling via dtv_v3d_hw_set_irq_mode(false). */
+	struct fake_gpu fg_poll_b;
+	struct dtv_v3d_hw hw_poll_b;
+	fake_gpu_init(&fg_poll_b);
+	fg_poll_b.hw = &hw_poll_b;
+	check(dtv_v3d_hw_start(&hw_poll_b, &g_fake_irq_ops, &fg_poll_b, &g_fake_bases) == DTV_V3D_OK,
+	    "polling equivalence: IRQ-ops start succeeds");
+	dtv_v3d_hw_set_irq_mode(&hw_poll_b, false);
+	check(!hw_poll_b.irq_mode &&
+	    fg_poll_b.core_int_msk == ~DTV_V3D_CORE_IRQS_V71 &&
+	    fg_poll_b.hub_int_msk == ~DTV_V3D_HUB_IRQS_V71,
+	    "polling equivalence: fallback to polling restores V71 unmask state");
+
+	/* Record bin(1 OOM)+render(FLUSH_CACHE) + TFU in both polling setups. */
+	fg_poll_a.event_count = 0u;
+	fg_poll_b.event_count = 0u;
+	fg_poll_a.bin_oom_remaining = 1u;
+	fg_poll_b.bin_oom_remaining = 1u;
+	memset(&sub, 0, sizeof(sub));
+	sub.bcl_start = 0x00200000u;
+	sub.bcl_end   = 0x00200100u;
+	sub.rcl_start = 0x00201000u;
+	sub.rcl_end   = 0x00201200u;
+	sub.qma       = 0x00300000u;
+	sub.qms       = 0x00040000u;
+	sub.qts       = 0x00340000u;
+	sub.flags     = DRM_V3D_SUBMIT_CL_FLUSH_CACHE;
+
+	check(dtv_v3d_hw_submit_cl(&hw_poll_a, &sub) == DTV_V3D_OK &&
+	    dtv_v3d_hw_tfu_copy(&hw_poll_a, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u) == DTV_V3D_OK,
+	    "polling equivalence: NULL-ops bin+render+TFU succeeds");
+	check(dtv_v3d_hw_submit_cl(&hw_poll_b, &sub) == DTV_V3D_OK &&
+	    dtv_v3d_hw_tfu_copy(&hw_poll_b, 0x00100000u, 7680u, 0x00900000u, 7680u, 1920u, 1080u) == DTV_V3D_OK,
+	    "polling equivalence: fallback-to-polling bin+render+TFU succeeds");
+	check(fg_poll_b.wait_prepare_count == 0u && fg_poll_b.wait_block_count == 0u,
+	    "polling equivalence: fallback polling never calls wait_* callbacks");
+
+	/* Compare against the exact expected pre-IRQ polling register write sequence. */
+	const struct fake_event expected_poll_seq[] = {
+		{ EVT_CORE_WR, DTV_V3D_PTB_BPOS,        0u },
+		{ EVT_CORE_WR, DTV_V3D_CORE_L2TCACTL,   DTV_V3D_L2TCACTL_FLS | DTV_V3D_L2TCACTL_FLM_FLUSH },
+		{ EVT_CORE_WR, DTV_V3D_CORE_SLCACTL,    DTV_V3D_CORE_SLCACTL_ALL },
+		{ EVT_CORE_WR, DTV_V3D_CLE_CT0QMA,      0x00300000u },
+		{ EVT_CORE_WR, DTV_V3D_CLE_CT0QMS,      0x00040000u },
+		{ EVT_CORE_WR, DTV_V3D_CLE_CT0QTS,      DTV_V3D_CLE_CT0QTS_EN | 0x00340000u },
+		{ EVT_CORE_WR, DTV_V3D_CLE_CT0QBA,      0x00200000u },
+		{ EVT_CORE_WR, DTV_V3D_CLE_CT0QEA,      0x00200100u },
+		{ EVT_CORE_WR, DTV_V3D_CORE_INT_CLR,    DTV_V3D_CORE_IRQ_OUTOMEM },
+		{ EVT_CORE_WR, DTV_V3D_PTB_BPOA,        hw_poll_a.overflow[0].gpu_offset },
+		{ EVT_CORE_WR, DTV_V3D_PTB_BPOS,        DTV_V3D_OVERFLOW_BYTES },
+		{ EVT_CORE_WR, DTV_V3D_CORE_INT_CLR,    DTV_V3D_CORE_IRQ_FLDONE },
+		{ EVT_CORE_WR, DTV_V3D_CORE_L2TCACTL,   DTV_V3D_L2TCACTL_FLS | DTV_V3D_L2TCACTL_FLM_FLUSH },
+		{ EVT_CORE_WR, DTV_V3D_CORE_SLCACTL,    DTV_V3D_CORE_SLCACTL_ALL },
+		{ EVT_CORE_WR, DTV_V3D_CLE_CT1QBA,      0x00201000u },
+		{ EVT_CORE_WR, DTV_V3D_CLE_CT1QEA,      0x00201200u },
+		{ EVT_CORE_WR, DTV_V3D_CORE_INT_CLR,    DTV_V3D_CORE_IRQ_FRDONE },
+		{ EVT_CORE_WR, DTV_V3D_CORE_L2TCACTL,   DTV_V3D_L2TCACTL_TMUWCF },
+		{ EVT_CORE_WR, DTV_V3D_CORE_L2TCACTL,   DTV_V3D_L2TCACTL_FLS | DTV_V3D_L2TCACTL_FLM_CLEAN },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_IIA,         0x00100000u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_IIS,         1920u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_ICA,         0u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_IUA,         0u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_IOA,         0x00900000u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_IOC,         0x07800000u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_IOS,         0x04380780u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_COEF0,       0u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_COEF1,       0u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_COEF2,       0u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_COEF3,       0u },
+		{ EVT_HUB_WR,  DTV_V3D_TFU_ICFG,        0x001d0001u },
+		{ EVT_HUB_WR,  DTV_V3D_HUB_INT_CLR,     DTV_V3D_HUB_IRQ_TFUC },
+	};
+	const uint32_t expected_poll_len =
+	    (uint32_t)(sizeof(expected_poll_seq) / sizeof(expected_poll_seq[0]));
+	bool seq_a_ok = (fg_poll_a.event_count == expected_poll_len);
+	for (uint32_t i = 0u; seq_a_ok && i < expected_poll_len; i++) {
+		if (fg_poll_a.events[i].kind != expected_poll_seq[i].kind ||
+		    fg_poll_a.events[i].reg_or_tag != expected_poll_seq[i].reg_or_tag ||
+		    fg_poll_a.events[i].val != expected_poll_seq[i].val) {
+			seq_a_ok = false;
+		}
+	}
+	check(seq_a_ok, "polling equivalence: NULL-ops writes exact pre-IRQ register sequence");
+
+	bool seq_b_ok = (fg_poll_b.event_count == fg_poll_a.event_count);
+	for (uint32_t i = 0u; seq_b_ok && i < fg_poll_a.event_count; i++) {
+		if (fg_poll_b.events[i].kind != fg_poll_a.events[i].kind ||
+		    fg_poll_b.events[i].reg_or_tag != fg_poll_a.events[i].reg_or_tag ||
+		    fg_poll_b.events[i].val != fg_poll_a.events[i].val) {
+			seq_b_ok = false;
+		}
+	}
+	check(seq_b_ok, "polling equivalence: fallback polling writes identical register sequence");
+
+	dtv_v3d_hw_stop(&hw_poll_a);
+	dtv_v3d_hw_stop(&hw_poll_b);
+	check(fg_poll_a.live_allocs == 0u && fg_poll_b.live_allocs == 0u,
+	    "polling equivalence: stop frees all allocations");
+}
+
 int
 main(void)
 {
@@ -1582,6 +2225,8 @@ main(void)
 	test_jobs();
 	test_get_param();
 	test_q57();
+	test_tfu();
+	test_irq_mode();
 
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed == 0 ? 0 : 1;

@@ -233,7 +233,7 @@ def build_payload(
     virt_base: int | None = None,
     phys_base: int = 0x03000000,
     mem_size: int = 0x0FE000000,
-    cmdline: str = "debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress",
+    cmdline: str = "debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress",
     adt: bytes | None = None,
     ramdisk: tuple[int, int] | None = None,
     timebase: int | None = None,
@@ -282,8 +282,8 @@ def build_payload(
     is the bank of ``phys_base``, as before.
 
     ``no_effaceable_storage`` asks the ADT built here for
-    ``/defaults/no-effaceable-storage``, the property ios-sweet carries with a
-    system keybag of ours on the root. Without it, the tree is as before.
+    ``/defaults/no-effaceable-storage``, the property of a device without
+    effaceable storage. Without it, the tree is as before.
 
     ``machine_identifier`` asks the ADT built here for ``/chosen/unique-chip-id`` and
     ``/chosen/chip-id`` of ours, the two properties the kernel derives IOPlatformUUID
@@ -496,7 +496,7 @@ def info_text(data: bytes) -> str:
     ]
     lines.append(reserved_ranges_text(adt))
     if has_no_effaceable_storage(adt):
-        lines.append("defaults:   no-effaceable-storage (ios-sweet: a plain system keybag)")
+        lines.append("defaults:   no-effaceable-storage (a device without effaceable storage)")
     if has_machine_identifier(adt):
         lines.append("chosen:     machine identifier of ours (IOPlatformUUID)")
     header_va = macho_header_vmaddr(data, segments)
@@ -538,7 +538,7 @@ def main(argv: list[str] | None = None) -> int:
     pack.add_argument(
         "--board", choices=sorted(BOARDS), help="machine the ADT describes (default: pi5)"
     )
-    pack.add_argument("--cmdline", default="debug=0xc serial=1 cpus=1 keepsyms=1 -noprogress")
+    pack.add_argument("--cmdline", default="debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress")
     pack.add_argument(
         "--virt-base",
         type=lambda x: int(x, 0),
@@ -573,8 +573,8 @@ def main(argv: list[str] | None = None) -> int:
         "--no-effaceable-storage",
         action="store_true",
         help=(
-            "carry /defaults/no-effaceable-storage in the ADT, as ios-sweet does with a system "
-            "keybag of ours on the root"
+            "carry /defaults/no-effaceable-storage in the ADT, the property of a device without "
+            "effaceable storage"
         ),
     )
     pack.add_argument(

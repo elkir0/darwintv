@@ -7,6 +7,7 @@ import pytest
 from tools.adt.adt import (
     BNCH_SENTENCE,
     CHOSEN_OF_APPLE_KEXTS,
+    CPU_COMPATIBLE,
     DISPLAY_COMPATIBLE,
     DISPLAY_HEIGHT,
     DISPLAY_SCALE,
@@ -16,6 +17,7 @@ from tools.adt.adt import (
     MANIFEST_PROPERTIES_OF_OURS,
     MANIFEST_PROPERTY_SLOTS,
     PI5,
+    PSCI_COMPATIBLE,
     QEMU_VIRT,
     Board,
     Node,
@@ -116,7 +118,14 @@ CONSOLES = [
             (0x107FFFE000, 0x2000),
         ],
     ),
-    (virt_adt, QEMU_VIRT, 0x09000000, [(0x08000000, 0x10000), (0x08010000, 0x10000)]),
+    # The bench's node names the CPU interface of a GICv2 and then the
+    # redistributors of a GICv3: one payload, both machines (adt.py, QEMU_VIRT).
+    (
+        virt_adt,
+        QEMU_VIRT,
+        0x09000000,
+        [(0x08000000, 0x10000), (0x08010000, 0x10000), (0x080A0000, 0xF60000)],
+    ),
 ]
 
 
@@ -194,11 +203,94 @@ def test_virt_tree_names_no_controller_of_the_card() -> None:
     assert "sdio1" not in arm_io
 
 
+def test_pi5_tree_names_the_gpu_interrupts() -> None:
+    """/arm-io/gpu carries the V3D 7.1 compatible string and hub-then-core SPIs."""
+    _, children = parse_tree(pi5_adt())
+    _arm_io_props, arm_io = children["arm-io"]
+
+    gpu_props, gpu_children = arm_io["gpu"]
+    assert gpu_children == {}
+    assert gpu_props["compatible"] == b"brcm,2712-v3d\0"
+    gic_props, _gic_children = arm_io["gic"]
+    assert gpu_props["interrupt-parent"] == gic_props["AAPL,phandle"]
+    assert gpu_props["interrupt-parent"] == u32(2)
+    # Hub SPI 250 (INTID 282) first, then core 0 SPI 249 (INTID 281), high level (4).
+    assert struct.unpack("<6I", gpu_props["interrupts"]) == (0, 250, 4, 0, 249, 4)
+
+
+def test_virt_tree_names_no_gpu() -> None:
+    """QEMU virt has no V3D GPU: the tree carries no /arm-io/gpu node."""
+    _, children = parse_tree(virt_adt())
+    _arm_io_props, arm_io = children["arm-io"]
+    assert "gpu" not in arm_io
+
+
+def test_virt_tree_names_the_pcie_host() -> None:
+    """/arm-io/pcie: the generic ECAM host of QEMU 11.1's tree (dumped on 2026-12-13), its
+    windows as absolute 64-bit addresses, INTA to INTD of slot 0 as the GPU's are written."""
+    _, children = parse_tree(virt_adt())
+    _arm_io_props, arm_io = children["arm-io"]
+
+    pcie_props, pcie_children = arm_io["pcie"]
+    assert pcie_children == {}
+    assert pcie_props["compatible"] == b"pci-host-ecam-generic\0"
+    assert pcie_props["ecam-base"] == u64(0x40_1000_0000)
+    assert pcie_props["ecam-size"] == u64(0x1000_0000)
+    assert pcie_props["mem32-base"] == u64(0x1000_0000)
+    assert pcie_props["mem32-size"] == u64(0x2EFF_0000)
+    gic_props, _gic_children = arm_io["gic"]
+    assert pcie_props["interrupt-parent"] == gic_props["AAPL,phandle"]
+    # INTA first: SPIs 3, 4, 5, 6, each a shared interrupt (0) at the high level (4).
+    assert struct.unpack("<12I", pcie_props["interrupts"]) == (0, 3, 4, 0, 4, 4, 0, 5, 4, 0, 6, 4)
+    assert "reg" not in pcie_props  # the windows are not offsets into /arm-io
+
+
+def test_virt_board_describes_the_pcie_host() -> None:
+    assert QEMU_VIRT.pcie_ecam == (0x40_1000_0000, 0x1000_0000)
+    assert QEMU_VIRT.pcie_mem32 == (0x1000_0000, 0x2EFF_0000)
+    assert QEMU_VIRT.pcie_intx_spis == (3, 4, 5, 6)
+
+
+def test_pi5_tree_names_no_pcie_host() -> None:
+    """The Pi 5 has no generic ECAM host (no /arm-io/pcie); it carries Broadcom pcie2 instead."""
+    _, children = parse_tree(pi5_adt())
+    _arm_io_props, arm_io = children["arm-io"]
+    assert "pcie" not in arm_io
+    assert PI5.pcie_ecam is None and PI5.pcie_mem32 is None and PI5.pcie_intx_spis == ()
+
+
+def test_pi5_tree_names_pcie2_and_mip0() -> None:
+    """/arm-io/pcie2 describes the BCM2712 PCIe2 root complex and mip0 (DTB:1096-1120)."""
+    _, children = parse_tree(pi5_adt())
+    _arm_io_props, arm_io = children["arm-io"]
+
+    pcie2_props, pcie2_children = arm_io["pcie2"]
+    assert pcie2_children == {}
+    assert pcie2_props["compatible"] == b"brcm,bcm2712-pcie\0"
+    assert pcie2_props["reg-base"] == u64(0x10_0012_0000)
+    assert pcie2_props["reg-size"] == u64(0x9310)
+    assert pcie2_props["local-mac-address"] == bytes(6)
+    assert pcie2_props["mip-base"] == u64(0x10_0013_0000)
+    assert pcie2_props["mip-size"] == u64(0xC0)
+    assert pcie2_props["mip-msi-addr"] == u64(0xFF_FFFF_F000)
+    assert pcie2_props["mip-spi-base"] == u32(128)
+    assert pcie2_props["mip-spi-count"] == u32(64)
+
+
+def test_virt_tree_names_no_pcie2() -> None:
+    """QEMU virt has no Broadcom PCIe2 root complex: its ADT stays unchanged."""
+    _, children = parse_tree(virt_adt())
+    _arm_io_props, arm_io = children["arm-io"]
+    assert "pcie2" not in arm_io
+    assert QEMU_VIRT.pcie_brcm_reg is None and QEMU_VIRT.pcie_mip_reg is None
+
+
 @pytest.mark.parametrize(("build", "board", "uart", "gic"), CONSOLES, ids=["pi5", "virt"])
 def test_xnu_finds_what_it_panics_without(
     build: Callable[[], bytes], board: Board, uart: int, gic: list[tuple[int, int]]
 ) -> None:
-    """/chosen with dram-base and dram-size; every /cpus child with state and reg."""
+    """/chosen with dram-base and dram-size; every /cpus child with state and reg, and
+    one boot CPU (ml_is_boot_cpu(): the state "running"), the first."""
     _, children = parse_tree(build())
     chosen_props, _chosen_children = children["chosen"]
     assert len(chosen_props["dram-base"]) == 8
@@ -208,8 +300,11 @@ def test_xnu_finds_what_it_panics_without(
     _, cpus = children["cpus"]
     assert cpus
     for cpu_props, _cpu_children in cpus.values():
-        assert cpu_props["state"] == b"running\0"
+        assert "state" in cpu_props
         assert "reg" in cpu_props
+    states = [cpu_props["state"] for cpu_props, _ in cpus.values()]
+    assert states[0] == b"running\0"
+    assert states.count(b"running\0") == 1
 
 
 @pytest.mark.parametrize(("build", "board", "uart", "gic"), CONSOLES, ids=["pi5", "virt"])
@@ -353,10 +448,8 @@ def test_tree_carries_an_empty_product_node(build: Callable[[], bytes]) -> None:
 def test_tree_names_no_effaceable_storage_only_when_asked() -> None:
     """/defaults/no-effaceable-storage: only when a boot asks for it.
 
-    ios-sweet carries it with its system keybag of the root. The property is Apple's; the
-    author decided on 2026-12-07 to carry it (docs/open-questions.md, Q94). Under QEMU the
-    file alone passed the boot task `keybag` (docs/facts.md, "The root of the interface by
-    the card").
+    The property is Apple's, for its devices without effaceable storage; ios-sweet carries it
+    under the same name. The tree of the board names it only when the boot asks for it.
     """
     assert read_prop(pi5_adt(), "/defaults", "no-effaceable-storage") is None
 
@@ -397,3 +490,68 @@ def test_tree_carries_a_machine_identifier_of_ours_only_when_asked(
     assert has_machine_identifier(tree)
     # Without the option the tree is byte for byte as before.
     assert build_adt(board, machine_identifier=False) == build_adt(board)
+
+
+# The cores of each machine as the machine's tree gives them (docs/facts.md, "Cores in the
+# firmware's tree", for the Pi 5; QEMU's tree with -smp 4 for virt), and the conduit of PSCI.
+CPUS = [
+    (pi5_adt, PI5, [0x000, 0x100, 0x200, 0x300], b"smc\0"),
+    (virt_adt, QEMU_VIRT, [0, 1, 2, 3], b"hvc\0"),
+]
+
+
+@pytest.mark.parametrize(("build", "board", "mpidrs", "method"), CPUS, ids=["pi5", "virt"])
+def test_cpus_name_every_core_as_xnu_parses_it(
+    build: Callable[[], bytes], board: Board, mpidrs: list[int], method: bytes
+) -> None:
+    """/cpus/cpu0 to cpu3: what ml_parse_cpu_topology() and the IOCPU of the board read.
+
+    ``reg`` is the core's MPIDR (Aff1:Aff0), the boot CPU at 0 and "running", the others
+    "stopped"; ``device_type`` "cpu" so that the platform expert gives each nub its
+    logical-cpu-id; the compatible string DtvCPU matches; one cluster, the core numbered
+    in it, so that XNU does not take Affinity1 (the core number on the Pi 5) as a cluster.
+    """
+    assert list(board.cpu_mpidrs) == mpidrs
+    _, children = parse_tree(build())
+    cpus_props, cpus = children["cpus"]
+    assert cpus_props["#address-cells"] == u32(1)
+    assert cpus_props["#size-cells"] == u32(0)
+    assert list(cpus) == [f"cpu{index}" for index in range(len(mpidrs))]
+    for index, mpidr in enumerate(mpidrs):
+        props, cpu_children = cpus[f"cpu{index}"]
+        assert cpu_children == {}
+        assert props["device_type"] == b"cpu\0"
+        assert props["compatible"] == CPU_COMPATIBLE.encode() + b"\0"
+        assert props["compatible"] == b"arm,cortex-a76\0"
+        assert props["reg"] == u32(mpidr)
+        assert props["cpu-id"] == u32(index)
+        assert props["state"] == (b"running\0" if index == 0 else b"stopped\0")
+        assert props["enable-method"] == b"psci\0"
+        assert props["die-cluster-id"] == u32(0)
+        assert props["cluster-core-id"] == u32(index)
+        # The loader rewrites only cpu0's; every node carries one, as cpu0 does.
+        assert props["timebase-frequency"] == u32(board.timebase_hz)
+    # The MPIDRs differ: the reset vector finds the data of a core by them.
+    assert len(set(mpidrs)) == len(mpidrs)
+
+
+@pytest.mark.parametrize(("build", "board", "mpidrs", "method"), CPUS, ids=["pi5", "virt"])
+def test_psci_names_the_conduit_of_the_machine(
+    build: Callable[[], bytes], board: Board, mpidrs: list[int], method: bytes
+) -> None:
+    """/psci: the compatible strings of the firmware's node and its method, smc or hvc."""
+    blob = build()
+    assert read_prop(blob, "/psci", "method") == method
+    assert read_prop(blob, "/psci", "method") == board.psci_method.encode() + b"\0"
+    assert read_prop(blob, "/psci", "compatible") == PSCI_COMPATIBLE
+    assert read_prop(blob, "/psci", "compatible") == b"arm,psci-1.0\0arm,psci-0.2\0"
+    _, children = parse_tree(blob)
+    assert children["psci"][1] == {}
+
+
+def test_the_boot_cpu_is_the_one_the_loader_keeps() -> None:
+    """The loader parks every core whose Aff0 and Aff1 are not both 0
+    (bootloader/src/start.S): the boot CPU of the tree is at MPIDR 0 on both machines."""
+    for board in (PI5, QEMU_VIRT):
+        assert board.cpu_mpidrs[0] == 0
+        assert len(board.cpu_mpidrs) == 4

@@ -131,7 +131,12 @@ def part_of_patch(patch: Path, path: str) -> bytes | None:
 
 def file_of_patches(directory: Path, path: str) -> bytes | None:
     """The content of ``path`` as the patches leave it: None when none touches it."""
-    patches = sorted(patch for patches in PATCHES for patch in patches.glob("*.patch"))
+    # One series across the directories, in the order of the numbers of the patches (their
+    # names): a directory of work in progress may sort before patches/ by its path.
+    patches = sorted(
+        (patch for patches in PATCHES for patch in patches.glob("*.patch")),
+        key=lambda patch: (patch.name, str(patch)),
+    )
     if not patches:
         return None
     if not shutil.which("git"):

@@ -1687,9 +1687,21 @@ rw_metal_wanted_here(void)
  * (+0x139ab4). _MTLDevice answers yes from the tables of the feature set this device has to claim
  * (tvOS_GPUFamily1_v4, the A8, -featureProfile above), and backboardd then aborts on a pipeline
  * whose colour attachment is 554 (logs/qemu_20261208-g2b-j-fmt550.log). Gallium has no
- * extended-range format and this driver has none either. A family promises all of its features,
- * so the truthful answer is no for Apple2 and every later Apple family; the others (Apple1, the
- * Mac, Common and Metal3 families) stay _MTLDevice's own.
+ * extended-range format and this driver has none either.
+ *
+ * 2026-12-13: the answer stayed **no**, and it was measured both ways before it did. A client
+ * demands it: `MPSCore`'s `MPSDevice::GetMPSDevice()` tests `supportsFamily:` 1005, then 1003,
+ * then 1002 and takes no device that answers no to the three, and `-[MPSKernel initWithDevice:]`
+ * reports "device is not supported" (MPSKernel.mm:95) through `_MTLReportFailure`, whose type 0 is
+ * enabled here and **aborts** — so `SiriUICore`, which builds an `MPSImage` blur for the dashboard
+ * at +0:20, took `PineBoard` down at one pc 35 times in a row (boot `x21`). Answering yes to
+ * Apple2 alone (boot `x25`) got MPS its device and moved the question to 1008; answering yes to
+ * Apple2 to Apple9 (boot `x26`) made QuartzCore build `com.apple.coreanimation.draw.Pw30r…` over
+ * `BGR10_XR` (554), which this driver refuses — "colour attachment 0: pixel format 554 …" — and
+ * `backboardd` aborted 40 times, the framebuffer falling back to the kernel's console. So the
+ * family is not the instrument: **554 is**. The day a `BGR10_XR` colour attachment has a Gallium
+ * equivalent here, the answer for Apple2 can go to yes and MPS gets its device. `docs/limits.md`
+ * L31 carries the measurement; `MISSION_LOG.md` cycles 22 and 23 carry the boots.
  */
 - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
 {

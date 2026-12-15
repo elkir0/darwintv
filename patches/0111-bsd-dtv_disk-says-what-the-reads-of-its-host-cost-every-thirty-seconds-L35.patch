@@ -1,0 +1,169 @@
+From 9aff9e18c8bc3779219e8d619b73851d133a66ec Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Mon, 14 Dec 2026 00:04:47 -0400
+Subject: [PATCH] bsd: dtv_disk says what the reads of its host cost, every
+ thirty seconds (L35)
+
+With the root of tvOS on the USB disk (0110), the dashboard came 31 s
+after the RAM disk's and RunningBoard killed HeadBoard at the launch of
+TVSettings (L35).  Nothing on the console said where the time went:
+under tvOS there is no shell to ask.
+
+bsd/dev/dtv_disk.c: every read asked of the host is timed with the
+clock of the machine and counted.  dtv_disk_host_read() is the one
+caller of host->read(), and the disk keeps the calls, the time spent in
+them and the longest.  The calls of the strategy are counted by the
+size asked, in eight classes: at most 4, 8, 16, 32, 64, 128, 256 KiB,
+then more; the reads of the host are counted the same way.  With
+dtv_cow=1, whose report wakes every thirty seconds, the console prints
+the three counts and the two histograms when a read happened since the
+line before.
+
+Measured on the bench (QEMU 11.1.0, hvf, GICv3, qemu-xhci with
+usb-storage, 4 CPUs; boot lotf24, a root of tvOS 16.6 on the disk, the
+host otherwise idle): "dtv_disk: host usb-msd: 27311 reads, 9685 ms in
+them, the longest 41 ms" and "asks by size (KiB: 4 8 16 32 64 128 256
+more): 6158 1732 6188 5253 5167 1156 88 33".  Three quarters of what
+the kernel asks is 32 KiB or less, and each piece is a command of the
+device.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ bsd/dev/dtv_disk.c | 71 +++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 67 insertions(+), 4 deletions(-)
+
+diff --git a/bsd/dev/dtv_disk.c b/bsd/dev/dtv_disk.c
+index 80a798e..7a0d325 100644
+--- a/bsd/dev/dtv_disk.c
++++ b/bsd/dev/dtv_disk.c
+@@ -56,6 +56,7 @@
+ 
+ #include <mach/vm_param.h>
+ 
++#include <kern/clock.h>
+ #include <kern/kalloc.h>
+ #include <kern/locks.h>
+ #include <kern/thread.h>
+@@ -96,6 +97,9 @@ struct dtv_disk_slice {
+ 	uint8_t         type;
+ };
+ 
++#define DTV_DISK_HIST       8u      /* classes of a size: 4, 8, 16, 32, 64, 128, 256 KiB, more */
++#define DTV_DISK_HIST_BASE  4096u
++
+ static struct {
+ 	struct dtv_disk_host * host;        /* the host that serves this boot */
+ 	struct dtv_disk_slice slices[DTV_DISK_MAX_SLICES];
+@@ -107,6 +111,11 @@ static struct {
+ 	bool            ready;              /* the disk exists */
+ 	uint64_t        reads;              /* blocks read through the strategy */
+ 	uint64_t        errors;             /* requests that failed */
++	uint64_t        read_calls;         /* reads asked of the host */
++	uint64_t        read_ns;            /* the time spent in them */
++	uint64_t        read_max_ns;        /* the longest of them */
++	uint64_t        ask_hist[DTV_DISK_HIST];   /* strategy calls by the size asked */
++	uint64_t        host_hist[DTV_DISK_HIST];  /* reads of the host by their size */
+ } dtv_disk = {
+ 	.bmajor = -1,
+ 	.cmajor = -1,
+@@ -258,13 +267,47 @@ dtv_disk_cow_unlock(__unused void * context)
+ 	lck_mtx_unlock(&dtv_disk_lock);
+ }
+ 
++/* The class of a size: at most 4 KiB, at most 8, 16, 32, 64, 128, 256 KiB, then more. */
++static inline unsigned int
++dtv_disk_hist_index(uint32_t bytes)
++{
++	unsigned int    i;
++
++	for (i = 0; i < DTV_DISK_HIST - 1u && bytes > (DTV_DISK_HIST_BASE << i); i++) {
++		;
++	}
++	return i;
++}
++
++/*
++ * A read asked of the host, timed: the counters say what the reads cost, on
++ * the console (there is no shell to ask them, under tvOS).  The lock of the
++ * disk is held by the caller.
++ */
++static int
++dtv_disk_host_read(struct dtv_disk_host * host, void * buffer, uint64_t first_block,
++    uint32_t block_count)
++{
++	uint64_t        start = mach_absolute_time();
++	uint64_t        ns = 0;
++	int             error = host->read(host, buffer, first_block, block_count);
++
++	absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
++	dtv_disk.read_calls++;
++	dtv_disk.read_ns += ns;
++	if (ns > dtv_disk.read_max_ns) {
++		dtv_disk.read_max_ns = ns;
++	}
++	(void)__atomic_fetch_add(&dtv_disk.host_hist[dtv_disk_hist_index(block_count * DTV_DISK_BLOCK_SIZE)],
++	    1, __ATOMIC_RELAXED);
++	return error;
++}
++
+ /* What a host reads, as the layer asks for it. */
+ static int
+ dtv_disk_cow_read(void * context, void * buffer, uint64_t first_block, uint32_t block_count)
+ {
+-	struct dtv_disk_host * host = context;
+-
+-	return host->read(host, buffer, first_block, block_count);
++	return dtv_disk_host_read(context, buffer, first_block, block_count);
+ }
+ 
+ static void __attribute__((noreturn))
+@@ -272,10 +315,26 @@ dtv_disk_cow_report(__unused void * arg, __unused wait_result_t wr)
+ {
+ 	static int                  chan;
+ 	static struct dtv_cow_info  last;
++	static uint64_t             calls;
+ 	struct dtv_cow_info         info;
+ 
+ 	for (;;) {
+ 		(void)tsleep(&chan, PZERO, "dtvcow", 30 * hz);
++		if (dtv_disk.read_calls != calls) {
++			calls = dtv_disk.read_calls;
++			printf("dtv_disk: host %s: %llu reads, %llu ms in them, the longest %llu ms\n",
++			    dtv_disk.host->name, calls, dtv_disk.read_ns / 1000000ULL,
++			    dtv_disk.read_max_ns / 1000000ULL);
++			printf("dtv_disk: asks by size (KiB: 4 8 16 32 64 128 256 more): "
++			    "%llu %llu %llu %llu %llu %llu %llu %llu; the host's reads: "
++			    "%llu %llu %llu %llu %llu %llu %llu %llu\n",
++			    dtv_disk.ask_hist[0], dtv_disk.ask_hist[1], dtv_disk.ask_hist[2],
++			    dtv_disk.ask_hist[3], dtv_disk.ask_hist[4], dtv_disk.ask_hist[5],
++			    dtv_disk.ask_hist[6], dtv_disk.ask_hist[7],
++			    dtv_disk.host_hist[0], dtv_disk.host_hist[1], dtv_disk.host_hist[2],
++			    dtv_disk.host_hist[3], dtv_disk.host_hist[4], dtv_disk.host_hist[5],
++			    dtv_disk.host_hist[6], dtv_disk.host_hist[7]);
++		}
+ 		dtv_cow_info(dtv_disk.cow, &info);
+ 		if (memcmp(&info, &last, sizeof(info)) == 0) {
+ 			continue;           /* nothing changed: the console is left alone */
+@@ -481,6 +540,10 @@ dtv_disk_strategy(buf_t bp)
+ 	if (offset == bytes || asked == 0) {
+ 		goto done;
+ 	}
++	if ((buf_flags(bp) & B_READ) != 0) {
++		(void)__atomic_fetch_add(&dtv_disk.ask_hist[dtv_disk_hist_index(asked)], 1,
++		    __ATOMIC_RELAXED);
++	}
+ 	count = (asked <= bytes - offset) ? asked : (uint32_t)(bytes - offset);
+ 	left = count;
+ 
+@@ -520,7 +583,7 @@ dtv_disk_strategy(buf_t bp)
+ 			blocks = host->max_read_blocks;
+ 		}
+ 		bytes_read = blocks * DTV_DISK_BLOCK_SIZE;
+-		error = host->read(host, bounce ? dtv_disk.bounce : (void *)vaddr,
++		error = dtv_disk_host_read(host, bounce ? dtv_disk.bounce : (void *)vaddr,
+ 		    first_block, blocks);
+ 		if (error == 0 && bounce) {
+ 			error = copyout(dtv_disk.bounce, (user_addr_t)(uintptr_t)vaddr, bytes_read);
+-- 
+2.52.0
+

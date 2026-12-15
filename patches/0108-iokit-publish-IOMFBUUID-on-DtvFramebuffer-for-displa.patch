@@ -1,0 +1,46 @@
+From 195297d2917a5c81b28fc37b38de590165407f30 Mon Sep 17 00:00:00 2001
+From: elkir0 <anthony.dhaene@gmail.com>
+Date: Sun, 13 Dec 2026 20:03:19 -0400
+Subject: [PATCH 108/109] iokit: publish IOMFBUUID on DtvFramebuffer for
+ display focus deferral (L34)
+
+QuartzCore calls IOMobileFramebufferCopyProperty(fb, CFSTR("IOMFBUUID"))
+(from IORegistryEntryCreateCFProperty) to populate CADisplay.uniqueId,
+which FrontBoard exposes as FBSDisplayConfiguration.hardwareIdentifier.
+Without it, PineBoard's -[PBSceneManager _updateFocusDeferralsIfNeeded]
+returns early without installing its BKSHIDEventDeliveryManager
+PineBoardFocusDeferral rule to the focused app (HeadBoard / TVSettings),
+so HID key events delivered to backboardd never reach UIKit (L34).
+
+Publish a deterministic IOMFBUUID string property on DtvFramebuffer in
+DtvFramebuffer::start().
+
+Measured on QEMU 11.1.0 (hvf, -M virt,gic-version=3, TVOS_USB=1, 4 CPUs):
+with IOMFBUUID, UISounds focus_change_*.caf kept, and PRIV_WORK_INTERVAL
+granted (patch 0109), Right moves focus across Photos -> Computers ->
+Settings, Return opens TVSettings, Down navigates inside TVSettings, and
+Escape returns to HeadBoard with zero HeadBoard/TVSettings crashes.
+
+Signed-off-by: elkir0 <anthony.dhaene@gmail.com>
+---
+ iokit/Kernel/arm/DtvFramebuffer.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/iokit/Kernel/arm/DtvFramebuffer.cpp b/iokit/Kernel/arm/DtvFramebuffer.cpp
+index 757e055..60b7558 100644
+--- a/iokit/Kernel/arm/DtvFramebuffer.cpp
++++ b/iokit/Kernel/arm/DtvFramebuffer.cpp
+@@ -248,6 +248,10 @@ DtvFramebuffer::start(IOService *provider)
+ 	setProperty(kIOUserClientClassKey, "DtvFramebufferUserClient");
+ 	setProperty("external", false);
+ 	setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
++	/* QuartzCore reads IOMFBUUID into CADisplay.uniqueId -> FBSDisplayConfiguration.hardwareIdentifier;
++	 * without it, PineBoard's -[PBSceneManager _updateFocusDeferralsIfNeeded] skips deferring
++	 * keyboardFocus to HeadBoard (L34). */
++	setProperty("IOMFBUUID", "00000000-0000-0000-0000-000000000001");
+ 	registerService();
+ 	IOLog("dtv fb: %ux%u stride %u at 0x%llx, default surface %u\n",
+ 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id);
+-- 
+2.52.0
+
